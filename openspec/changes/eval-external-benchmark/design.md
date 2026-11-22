@@ -5,6 +5,11 @@ in-memory `mock.MemStore` with the reranker off: `none` (`engram.NullDecay`), `u
 (`engram.UniformDecay`) and `type-aware` (`engram.TypeAwareDecay`). Its dataset is generated. PRD section 10 item 4 plans a public
 benchmark as v1.1 external validation. This change adds one: LoCoMo, run by a second binary.
 
+The synthetic dataset carries decay ground truth: its generator labels what should be forgotten.
+LoCoMo has no decay ground truth. Nothing in the benchmark labels what should be forgotten, so
+the run can show what forgetting costs and cannot show what it buys, apart from the size of the
+store and the two open clauses of P2, (c) and (d).
+
 Facts the design rests on. Each was read in the code or measured during planning (sources in
 `brainstorm.md` and the research notes it summarises).
 
@@ -69,11 +74,12 @@ Facts the design rests on. Each was read in the code or measured during planning
 - With questions asked after the last session (the benchmark's own protocol), 76.8% of the
   evidence is more than 30 days old and 51.7% more than 90 days old. These two shares were
   measured in the planning profile over the evidence of all five categories, before the
-  normalisation fixed here.
-- At the shipped dedup threshold, a store simulation with this content format merged 319 of
-  5,882 turns (5.42%; 2.94% to 10.92% per conversation), and 86 of the 1,428 distinct evidence
-  turns of categories 1 to 4. Some merges cross speakers; the probe did not isolate whether the
-  `<speaker> said,` prefix drives them.
+  normalisation fixed here, in the profile's text-only format.
+- At the shipped dedup threshold, a store simulation with the benchmark's own string, the
+  run's format, merged 319 of 5,882 turns (5.42%; 2.94% to 10.92% per conversation), 86 of the
+  1,428 distinct evidence turns of categories 1 to 4, and every evidence turn of 71 questions.
+  With the text-only format it merged 494 turns (8.40%) and 109 of the 1,428. Some merges cross
+  speakers; the probe did not isolate whether the `<speaker> said,` prefix drives them.
 - Embedding the 5,882 turns through the sidecar's batch route took about 40 s on this machine's
   CPU, and the 1,540 questions of categories 1 to 4 took 3.8 s.
 
@@ -172,7 +178,9 @@ func RecallAt(ret []string, rel map[string]bool, k int) float64 { return recallA
 func NDCGAt(ret []string, rel map[string]bool, k int) float64 { return ndcgAt(ret, rel, k) }
 
 // ReciprocalRank is 1/rank of the first relevant result in the top k, or 0.
-func ReciprocalRank(ret []string, rel map[string]bool, k int) float64 { return reciprocalRank(ret, rel, k) }
+func ReciprocalRank(ret []string, rel map[string]bool, k int) float64 {
+	return reciprocalRank(ret, rel, k)
+}
 
 // Aggregate returns the mean and sample (n-1) standard deviation of xs.
 func Aggregate(xs []float64) Stats { return aggregate(xs) }
@@ -183,6 +191,11 @@ const (
 	SweepHardFloor = sweepHardFloor
 )
 ```
+
+`ReciprocalRank` is on three lines because that is how `gofmt` prints it. On one line it would
+be 108 characters, and `gofmt` keeps a function body on the header's line only while the header
+and the body's statements add up to at most 100 characters (`go/printer`, `funcBody`,
+`maxSize = 100`). The other wrappers stay within it.
 
 Functions, not `var PrecisionAt = precisionAt`: a function variable is mutable package state.
 `NDCGAt` follows Go's initialism rule; the existing field is `ArmResult.NDCG`. Renaming the
@@ -201,7 +214,9 @@ const (
 ```
 
 - When `<dir>/locomo10.json` is already there and `Load` accepts it, `-fetch` prints its path on
-  stderr, makes no request and exits 0.
+  stderr, makes no request and exits 0. `-fetch` checks the file with `Load` only, its size and
+  its sha256. The loader self-check of D4 runs in `-embed` and in the run, which use the data,
+  so a loader defect cannot make `-fetch` download a correct file again.
 - Otherwise `-fetch` requests `dataURL` with a context and an `http.Client` with a two-minute
   timeout. A failed request is an error naming `dataURL` and the cause; any status but 200 is
   an error naming `dataURL` and the HTTP status. It copies at most `dataSize + 1` bytes into
@@ -226,7 +241,7 @@ const (
 
 Why a Go flag and not a shell script: the loader checks the pin on every run anyway, so a
 script would carry a second copy of it, and the data directory differs per operating system,
-which the Go code takes from `os.UserCacheDir`. This is Open Question 1.
+which the Go code takes from `os.UserCacheDir`. This is Open Question 2.
 
 ### D4. The loader
 
@@ -287,7 +302,9 @@ Parsing:
   `blip_caption`, `img_url`, `query` and `re-download`. Keys matching
   `^session_(\d+)_date_time$` hold the session's date. `speaker_a` and `speaker_b` are not
   needed. A session without a date, a date without a session, a date that does not parse, or
-  a `dia_id` seen twice in one conversation is an error naming the conversation and the key.
+  a `dia_id` seen twice in one conversation is an error naming the conversation and the key. A
+  conversation with no session at all is an error naming the conversation: a replay could not
+  start its first day.
 - Dates are parsed with `time.Parse("3:04 pm on 2 January, 2006", s)`, which reads a string
   without a zone as UTC.
 - Content is `speaker + " said, \"" + text + "\""`, plus `" and shared " + caption` when the
@@ -300,7 +317,8 @@ Parsing:
 Questions:
 
 1. A question of category 5 is skipped and counted, before its evidence is read. So `Repaired`
-   and `Dropped` count over categories 1 to 4 only.
+   and `Dropped` count over categories 1 to 4 only. A category outside 1 to 5 is an error naming
+   the conversation and the qa item's index, so that it cannot be scored silently.
 2. Each `evidence` entry is split with
    `strings.FieldsFunc(e, func(r rune) bool { return r == ';' || unicode.IsSpace(r) })`. Empty
    pieces do not occur and are not counted.
@@ -313,11 +331,11 @@ Questions:
 
 Expected on the pinned file: 10 conversations, 272 sessions, 5,882 turns, 1,226 with a caption,
 1,986 questions, 446 in category 5, 1,540 in categories 1 to 4, 4 without evidence, 1,536
-scored, 2 ids repaired, 3 dropped. These are the expected `Stats` in `cmd/eval-locomo`. Every
-mode that loads the file compares them with what `Load` returned and stops with exit 1 on any
-difference. The message says that this is a loader defect, that nothing was scored and that
-nothing should be published, and prints both sets of counts. This is a self-check of the
-loader, not of the result. Per category, the scored questions are 282, 321, 92 and 841; the
+scored, 2 ids repaired, 3 dropped. These are the expected `Stats` in `cmd/eval-locomo`. `-embed`
+and the run compare them with what `Load` returned and stop with exit 1 on any difference;
+`-fetch` checks the file with `Load` only, its size and its sha256 (D3). The message says that
+this is a loader defect, that nothing was scored and that nothing should be published, and
+prints both sets of counts. This is a self-check of the loader, not of the result. Per category, the scored questions are 282, 321, 92 and 841; the
 report prints no breakdown by category.
 
 ### D5. The vector cache
@@ -383,8 +401,10 @@ func ReadCache(path string, want Header) (*Cache, error)
   scored question of every conversation, and builds each conversation's map from text to
   vector. A missing vector is an error that names the conversation and the `dia_id`, or the
   conversation and the question's index among its scored questions, and names `-embed`. It
-  never quotes the text. Extra vectors in the cache are ignored. A run never calls an
-  embedder.
+  never quotes the text, and `Run` returns no results with it. Extra vectors in the cache are
+  ignored. A run never calls an embedder. That the lookup comes before any replay is a statement
+  about the code's order (`Run` builds every conversation's map before its first `replay`),
+  checked by review; a test sees only the error and the missing results.
 - No error or log line of this change prints turn, question, answer or caption text. Because
   every text is registered in the lookup embedder before the replay, the pipeline's own
   embed-error logs (`mcp/remember.go:159`, `mcp/recall.go:114`), whose error quotes the text
@@ -473,8 +493,9 @@ on, fresh per arm and per conversation.
 
   A day without a session runs step 3 only. The clock never goes backwards: the end of day `d`
   is the start of day `d+1`.
-- **Recall as shipped.** No rerank, pool 20, blend `1.0×sim + 0.3×importance + 0.01×R`, the soft
-  threshold 0.05, and reinforcement of what it returns and of strong-edge neighbours. Because
+- **Recall as the eval runs it: the in-memory store and no rerank.** The blend
+  `1.0×sim + 0.3×importance + 0.01×R` (sim on the index scale) decides the order, with the soft
+  threshold 0.05, and recall reinforces what it returns and its strong-edge neighbours. Because
   a question's recall reinforces memories that later questions may find, the question order is
   fixed to file order. `packBudget` (2,048 approximate tokens, `len/4 + 1` per result) would cut
   a five-result answer only if the results averaged more than about 1,630 characters; the
@@ -508,8 +529,10 @@ conversation.
   when the turn is in `merged`, the placeholder `merged:<dia_id>`, which can never be returned
   because store ids are `m000001` and so on. A memory that was pruned keeps its id in the set
   and is simply never returned. Merged and pruned evidence counts as a miss and stays in the
-  denominator. That is the cost of forgetting and of dedup. No second score lets the label
-  follow the merge: the merged-evidence line below bounds what dedup costs.
+  denominator: a merged turn's text is not in the store, so no recall can return it. That is the
+  cost of forgetting and of dedup. No second score lets the label follow the merge: the
+  merged-evidence line below bounds what dedup costs. Open Question 4 asks Franco to confirm
+  this scoring of merged evidence before the run.
 - **Per conversation**, each metric is the mean over its scored questions. The table gives the
   mean and the sample standard deviation over the ten conversations, with `eval.Aggregate`.
   There are no seeds: the data is fixed, and the ± is the spread between conversations, not
@@ -521,7 +544,8 @@ conversation.
   question, so that a question with many evidence turns does not dominate and the cap of 5
   results does not bias the old buckets. A bucket's figure is the sum of the weights of its
   pairs whose id is in the top 5 of their question, over the sum of the weights of its pairs.
-  The table prints the figure and, beside it, the raw number of pairs in the bucket.
+  The table prints the figure with six decimals and, beside it, the raw number of pairs in the
+  bucket. A bucket with no pair prints `n/a (0 pairs)`, where the division would give `NaN`.
 - **No breakdown by category.** No prediction uses one, and a breakdown nobody predicted
   invites stories after the fact.
 - **Store columns** per arm, summed over conversations: written (own memory created), merged,
@@ -530,7 +554,8 @@ conversation.
 - **Merged evidence**: per arm, the distinct (conversation, evidence turn) pairs that are in
   `merged`, over all distinct evidence turns. This is the dedup finding the README reports.
 - **Per conversation, for the predictions**: turns, the turns whose session is at most 30 days
-  and at most 82.15 days before the conversation's last sweep (the two reference counts of P1),
+  and at most 21 × ln 50 days before the conversation's last sweep (the two reference counts of
+  P1; 21 × ln 50 is 82.152 days, computed exactly in the code and written 82.15 here),
   and per arm present, merged and recall@5. The two reference counts describe deletion (P1),
   not visibility, so they keep their 30 and 82.15 days.
 
@@ -561,14 +586,18 @@ type ConvResult struct {
 ```
 
 The pooled figure of a bucket is the sum of `AgeHit` over the conversations divided by the sum
-of `AgeWeight`, computed in `float64` and judged exactly; `AgePairs` is summed for the count
-printed beside it.
+of `AgeWeight`, computed in `float64` and printed with six decimals; P2 is judged on that
+printed figure ("How the outcome is stated"). `AgePairs` is summed for the count printed
+beside it.
 
 ### D9. The report
 
 `func WriteTable(w io.Writer, r *Results)`, text only, no error return (as `eval.WriteTable`).
-No JSON output. Numbers are `%.3f`, mean and deviation `%.3f±%.3f`, counts `%d`. Tables use
-`text/tabwriter` with the settings `eval.WriteTable` uses. In order:
+No JSON output. Numbers are `%.3f`, mean and deviation `%.3f±%.3f`, counts `%d`, except the
+age table: each of its figures is `%.6f`, followed by its raw pair count, as in
+`1.000000 (4 pairs)`, and an empty bucket prints `n/a (0 pairs)`. Six decimals let P2 be judged
+on the printed figure. Tables use `text/tabwriter` with the settings `eval.WriteTable` uses. In
+order:
 
 ```
 external check: LoCoMo (not gated, not part of the CI baseline)
@@ -588,7 +617,7 @@ evidence turns with no memory of their own (merged at write): none <n>, uniform 
 
 recall@5 of evidence by age when asked (pooled; each pair weighs 1/n, n the evidence turns of its question)
 arm  age<=9d  9d<age<=63d  age>63d
-none  0.xxx (<pairs> pairs)  ...
+none  0.xxxxxx (<pairs> pairs)  ...
 uniform  ...
 type-aware (episodic only)  ...
 
@@ -644,7 +673,7 @@ func run(args []string, stdout, stderr io.Writer, p pin, teiURL string, newEmbed
   any other error. Diagnostics go to stderr; stdout carries only the report.
 - `pin` groups the fetch URL and the expected sha256 with the size and the expected counts, so
   `main_test.go` can pass the fixture's values. `main` is the only
-  place that names the real file, and the only file that imports `inference`. It hand-wires
+  place that names the real file, and the only new file that imports `inference`. It hand-wires
   `inference.New` with `TEI_URL` as `cmd/engramd` does.
 - A run: `Load(<dir>/locomo10.json, p.sha256, p.size)`, the self-check against `p.want`,
   `ReadCache(<dir>/vectors.json, Header{p.sha256, locomo.Model, locomo.Dim})`, `Run`,
@@ -669,7 +698,8 @@ converts line endings does not break them.
 
 Vectors are hand-made and 3-dimensional, set in test code. Replay tests that need exact times
 build their `[]Conversation` in test code; the loader tests and the binary's tests read
-`tiny.json`. `main_test.go` pads each 3-dimensional vector with zeros to 384 so the binary's
+`tiny.json`; `TestLoadSessionsAndDates` and `TestRunSameInstantByNumber` also load small JSON
+bodies of their own, written to a temporary directory. `main_test.go` pads each 3-dimensional vector with zeros to 384 so the binary's
 real header applies; padding with zeros changes no cosine.
 
 Feasibility of the hand-made vectors: every pair of distinct turn vectors in a test stays below
@@ -677,7 +707,9 @@ raw cosine 0.85, so no auto-link forms by accident, except the pairs a test sets
 merge a hair above 0.90, a pair a hair below). A test helper asserts this for each test's
 vectors. Points on the unit sphere at least 31.8° apart (cosine 0.85) leave room for the 20 or
 so turns a test needs. A test that compares arms keeps each query's similarities to the turns
-more than 0.01 apart, so the blend's `0.01 × R` cannot reorder them.
+more than 0.01 apart, so the blend's `0.01 × R` cannot reorder them. The one exception is
+`TestRunBlendOrderNoRerank`, which sets two similarities closer than their `0.01 × R` terms on
+purpose, so that the blend's order and a cosine rerank's order differ.
 
 The tests prove the replay's own wiring and the new code. They do not re-check shipped
 behaviour of `mcp` or of the decay models: no test asserts a link edge, a stability or a
@@ -690,24 +722,29 @@ the default through `t.Setenv` of the variable `os.UserCacheDir` reads on the te
 |---|---|---|
 | `TestLoadRefusesWrongSHA` | `locomo_test.go` | An all-zero hash, one changed byte and one byte over the size are refused before parsing; the error names the path, the expected hash and `-fetch`; no conversation is returned. |
 | `TestLoadContent` | `locomo_test.go` | The content string with and without a caption. |
-| `TestLoadSessionsAndDates` | `locomo_test.go` | UTC dates; sessions sorted by time then number; a bad date is an error. |
+| `TestLoadSessionsAndDates` | `locomo_test.go` | UTC dates; sessions sorted by time; a session without a date, a date without a session, a bad date and a repeated `dia_id` are each an error naming the conversation and the key. |
 | `TestNormaliseEvidence` | `locomo_test.go` | Each split, repair and drop, and their counts. |
 | `TestLoadSkipsAndCounts` | `locomo_test.go` | Category 5 and no-evidence questions skipped; `Stats` equal the hand count. |
 | `TestTexts`, `TestEmbedOnePerCall`, `TestCacheRoundTrip` | `locomo_test.go` | Distinct sorted texts; one call per text, in order, with a progress line after the last; a wrong width refused by index; write then read gives the same cache, keyed by sha256, and the file holds none of the texts. |
 | `TestReadCacheRefusesStale` | `locomo_test.go` | Each stale header field is refused by name; a missing file names `-embed`. |
 | `TestExportedMetricsKnownValues` | `run_test.go` | The `eval-harness` known values through the exported wrappers. |
-| `TestRunRefusesMissingVector` | `run_test.go` | A missing vector stops the run before any arm; the error names the conversation and the `dia_id` or the question's index, and `-embed`, and holds no text. |
+| `TestRunRefusesMissingVector` | `run_test.go` | A missing vector, of a question or of a turn: `Run` returns no results and an error naming the conversation and the question's index or the `dia_id`, and `-embed`, with no text. |
 | `TestRunWriteBranches` | `run_test.go` | Own memory first for its content at T, with `CreatedAt` and `LastAccessed` T, type episodic and the conversation's namespace; a merge a hair above 0.90 is recorded and no memory holds its content; a hair below stores its own memory. |
 | `TestRunMergedEvidence` | `run_test.go` | Merged evidence is a miss and stays in the denominator. |
-| `TestSweepGraceBoundary` | `run_test.go` | `sweepAt` with the eval's grace: idle exactly 30 days kept; 30 days and one second deleted under type-aware, kept under none. |
+| `TestSweepGraceBoundary` | `run_test.go` | `sweepAt` with the eval's grace on two turns of one day: idle exactly 30 days, both kept; 30 days and one second, both deleted by one sweep under type-aware, kept under none and uniform. A sweep batch of 1 fails it. |
 | `TestRunPrunedEvidence` | `run_test.go` | Evidence written 40 days before the latest session is pruned under type-aware and a miss with one relevant entry; none returns it. |
 | `TestRunSweepsOnGapDays` | `run_test.go` | A near-duplicate written after a gap merges under none but not under type-aware, whose target the gap-day sweep deleted. |
 | `TestRunSoftThresholdBoundary` | `run_test.go` | At fixed virtual time, type-aware returns evidence aged 8 d 23 h 31 min and not evidence aged 9 d, which is still in the store; none returns both. |
-| `TestRunQuestionsAfterLastSession` | `run_test.go` | Evidence in the latest session ranks first in every arm; one id list per question, in file order; a conversation that spans under 8 days returns the same ids in every arm. |
+| `TestRunQuestionsAfterLastSession` | `run_test.go` | Evidence in the latest session ranks first in every arm; one id list per question, in file order; a conversation that spans under 8 days returns the same ids in every arm. It first asserts that the ids it compares are non-empty. |
+| `TestRunQuestionsBeforeLastSweep` | `run_test.go` | The questions come before the last day's sweep: a recall that refreshes a strongly linked neighbour keeps it through that sweep under type-aware; without the question the sweep deletes it. |
+| `TestRunUniformHorizon` | `run_test.go` | Uniform's model, at fixed virtual time: evidence aged 40 days is returned by none and uniform and is a miss under type-aware; evidence aged 70 days is returned by none and a miss under uniform. Uniform swapped for another model fails it. |
+| `TestRunSameInstantByNumber` | `run_test.go` | Two sessions at the same instant, loaded from JSON, are written in order of their number. |
+| `TestRunTopFiveScored` | `run_test.go` | Six retrievable memories for one question: five are returned, and precision@5 is 1 and recall@5 5/6. |
+| `TestRunBlendOrderNoRerank` | `run_test.go` | No rerank: under type-aware, two memories whose similarities differ by less than their `0.01 × R` terms come back in the blend's order, where a cosine rerank would swap them. |
 | `TestRunAgeBuckets` | `run_test.go` | Ages of exactly 9 and exactly 63 days fall in the lower bucket; 9 days and one second, and 63 days and one second, in the next. |
 | `TestRunAgeWeighting` | `run_test.go` | One question with its one evidence turn returned and one with four evidence turns, one returned, give (1 + 1/4) / (1 + 1) = 0.625 and 5 pairs. |
 | `TestRunStoreColumns` | `run_test.go` | `written + merged` equals turns; none keeps all it wrote; type-aware prunes a session 40 days before the latest; `Within30` and `Within82`. |
-| `TestWriteTable` | `run_test.go` | Title on line 1, the caption verbatim on line 2 and nowhere else, the settings line with `GOARCH`, `type-aware (episodic only)` in every table, no latency, no fixture text. |
+| `TestWriteTable` | `run_test.go` | On the fixture's known values: title on line 1, the caption verbatim on line 2 and nowhere else, the settings line with `GOARCH`; the sections in order (header lines, arm table, merged-evidence line, age table, per-conversation table); each arm row's written, merged, pruned and present cells, and type-aware's recall@5 `0.667±0.471`, a mean over a conversation of three questions; the merged-evidence line word for word, with its three counts and its total; the rows none, uniform, `type-aware (episodic only)` in that order in the arm and age tables; the age cell `1.000000 (4 pairs)`, six decimals, and `n/a (0 pairs)` for an empty bucket; no row labelled `type-aware` alone, no latency, no fixture text. |
 | `TestRunTwiceSameBytes` | `run_test.go` | Two runs print identical bytes. |
 | `TestFetchAcceptsPinnedBytes`, `TestFetchRefusesWrongBytes` | `main_test.go` | `-fetch` against an `httptest` server: right bytes kept, and a second `-fetch` makes no request and exits 0; wrong bytes, one byte too many and a 404 refused, the 404 naming the URL and the status; no temporary file left. |
 | `TestFetchDefaultDir` | `main_test.go` | With no `-dir`, `-fetch` writes under the temporary cache directory set through the environment, in `engram/locomo`, and prints that path. |
@@ -722,8 +759,12 @@ Each new package's tests finish in under 5 seconds under `-race`.
 
 ### D12. Docs
 
-- `README.md`, at the end of "The eval (the point)", a subsection "External check: LoCoMo (not
-  gated)". It is written after the one real run, so it quotes the recorded table. It holds:
+- `README.md`, a subsection "External check: LoCoMo (not gated)", beside the synthetic A/B/C
+  table: in the section "The eval (the point)", directly after the synthetic tables and the
+  paragraphs that discuss them (the last starts `**Thresholds.**`), before `## Demo`. It is its
+  own table, with its own title and its own disclaimer, and it never appears in the output of
+  `go run ./cmd/eval --ci`. It is written after the one real run, so it quotes the recorded
+  table. It holds:
   the three commands (`go run ./cmd/eval-locomo -fetch`; `docker compose up -d --wait tei` then
   `go run ./cmd/eval-locomo -embed`; `go run ./cmd/eval-locomo`), with a note that `-dir` goes
   on all three when it is used; how long `-embed` took, as recorded; that a run needs no
@@ -740,6 +781,8 @@ Each new package's tests finish in under 5 seconds under `-race`.
   Long-Term Conversational Memory of LLM Agents" (arXiv 2402.17753), the repository
   `https://github.com/snap-research/locomo`, the license name and
   `https://creativecommons.org/licenses/by-nc/4.0/`, and that the data is not included here.
+  If Franco takes the alternative of Open Question 5, the subsection carries no recorded output
+  and no outcome until the repository's license is set; the rest stays.
 - `CLAUDE.md` repo map: one line for `eval/locomo/` and one for `cmd/eval-locomo/`. The line for
   `cmd/eval/` stays as it is.
 - `docs/engram-prd-v1.md` section 10 item 4: one clause, "the external check on LoCoMo is
@@ -749,22 +792,25 @@ Each new package's tests finish in under 5 seconds under `-race`.
 
 By construction: no existing file of package `eval`, `cmd/eval` or `eval/baseline.json` is
 edited, `eval/export.go` only adds wrappers, and the new tests live in other packages. Shown in
-verify:
+verify by three proofs, files, gate output and time; the work stops before the run if either of
+the first two fails:
 
-- On the committed branch, `git diff --stat origin/main...HEAD -- eval cmd/eval` lists only
+- Files. On the committed branch, `git diff --stat origin/main...HEAD -- eval cmd/eval` lists only
   added files (`eval/export.go` and `eval/locomo/...`),
   `git diff --diff-filter=MDR --name-only origin/main...HEAD -- eval cmd/eval` prints nothing,
   and `git diff --quiet origin/main...HEAD -- eval/baseline.json` exits 0. The three-dot form
   compares with the merge base, so a `main` that moved meanwhile does not show up. The pathspec
-  `cmd/eval` does not match `cmd/eval-locomo`.
-- `git diff --diff-filter=M --name-only origin/main...HEAD` lists only `.gitignore` before the
+  `cmd/eval` does not match `cmd/eval-locomo`. Because the stat lists only added files, no test
+  file lands in package `eval`.
+  `git diff --diff-filter=M --name-only origin/main...HEAD` lists only `.gitignore` before the
   docs task group, and `.gitignore` with the three docs of D12 after it.
-- `go run ./cmd/eval --ci` on main (in a worktree under its own `mktemp -d`) and on the
+- Gate output. `go run ./cmd/eval --ci` on main (in a worktree under its own `mktemp -d`) and on the
   branch, on the same machine, each piped through
   `sed -E 's/[0-9.]+±[0-9.]+ ms//g; s/p50 +p95/p50 p95/; s/[[:space:]]+$//'`, gives an empty
   `diff`. The sed removes the two latency columns, the only wall-clock values in the output.
-- The wall time of `go test -race -count=1 ./eval/` before and after goes into the verification
-  report.
+- Time. The wall time of `go test -race -count=1 ./eval/` on main and on the branch goes into
+  the verification report, recorded and not compared: two runs of the same tree differ. What
+  bounds the package's time is that no test is added to it, which the first proof shows.
 
 ### D14. Out of scope
 
@@ -794,6 +840,15 @@ This is the pre-registration. Everything in this section is committed before any
 the benchmark file and does not move after it. Planning and the plan's dry run never run an arm
 on the benchmark file; they use the fixture only.
 
+**What planning already computed on the data**, so that the reader can judge this
+pre-registration: the counts of conversations, sessions, turns and questions; the session
+dates, and from them the age of the evidence when the questions are asked; the malformed
+evidence ids; the embedding time; and, for each turn, its highest cosine to the earlier turns
+of its conversation, and from that the merge counts at raw cosine 0.90 and the link density at
+0.85, for two content formats. The question texts were embedded once, to time it, and the
+vectors were discarded. Not computed: any ranking of turns for a question, any retrieval
+metric, and any decay or forgetting simulation.
+
 ### Choices
 
 - The data: the pinned file of D3, refused on any other hash (D3, D4).
@@ -813,7 +868,8 @@ on the benchmark file; they use the fixture only.
   conversations; the age buckets age ≤ 9, 9 < age ≤ 63 and age > 63 days, with each
   (question, evidence turn) pair weighted 1/n; the store columns and the merged-evidence line
   (D8).
-- The report: the layout, title and caption of D9.
+- The report: the layout, title and caption of D9, with the age figures printed to six
+  decimals.
 - The verdict rules of "How the outcome is stated" below.
 
 ### Predictions, with the arithmetic
@@ -868,9 +924,9 @@ The cost, which follows from the arithmetic:
 - (a) age > 63 days: uniform ≤ 0.05 and type-aware ≤ 0.05;
 - (b) 9 days < age ≤ 63 days: type-aware ≤ 0.05.
 
-The benefit, the one open question of this run. A decay arm searches a smaller pool, so it may
-return recent evidence at least as well as none. The direction is predicted; the magnitude is
-unknown:
+The benefit: two clauses of P2, (c) and (d), the only open predictions of this run. A decay arm
+searches a smaller pool, so it may return recent evidence at least as well as none. The
+direction is predicted; the magnitude is unknown:
 
 - (c) age ≤ 9 days: type-aware ≥ none;
 - (d) 9 days < age ≤ 63 days: uniform ≥ none.
@@ -932,7 +988,9 @@ the two horizons, 9 and 63 days, and P2 and P4 were rewritten as above.
 
 ### How the outcome is stated
 
-- P2 is judged on the exact weighted ratios, not on printed digits.
+- P2 is judged on the age table's printed figures, which carry six decimals, each printed
+  beside its raw pair count. A clause is held when its printed figures satisfy its inequality,
+  equality included.
 - P3 is judged on the printed three-decimal values. Equal printed values are a tie, and a tie
   is not held.
 - The word "held" is used for a per-conversation prediction (P1, P3) only when it holds in 10
@@ -952,8 +1010,8 @@ the two horizons, 9 and 63 days, and P2 and P4 were rewritten as above.
   Franco has approved this design. It is launched from Git Bash, so that the `±` in the saved
   output is not re-encoded, on an amd64 machine. Its standard output is saved verbatim to
   `openspec/changes/eval-external-benchmark/results/locomo-run.txt`, below lines added by hand
-  and marked as such that record `runtime.GOARCH` and the digest of the `tei` image. Its
-  standard error goes to `results/locomo-run-stderr.txt`. The README table is copied from that
+  and marked as such that record `runtime.GOARCH` and the `tei` image: its repo digest, or its
+  image id when it has none. Its standard error goes to `results/locomo-run-stderr.txt`. The README table is copied from that
   file, and the docs that quote it are written after the run. The predictions' outcomes go into
   `verify.md` and the README.
 - A run that aborts before the report is saved in `results/` all the same and counts as the
@@ -973,8 +1031,8 @@ the two horizons, 9 and 63 days, and P2 and P4 were rewritten as above.
   hand-written. The cache is keyed by hashes and holds no text. The data and the cache live
   outside the checkout, and `.gitignore` covers them if `-dir` points inside it. Whether a
   table of aggregate numbers is adapted material is not settled by the license text. Open
-  Question 3 asks Franco whether this change may publish the table before the repository's
-  license is set.
+  Question 5 asks Franco whether the results may be committed before the repository's license
+  is set.
 - **[The model id is declared, not attested.]** The cache header says
   `BAAI/bge-small-en-v1.5` because this code says so, not because the sidecar reported it. →
   `docker-compose.yml` pins that model for the `tei` service, and the 384-dim check rejects a
@@ -984,7 +1042,7 @@ the two horizons, 9 and 63 days, and P2 and P4 were rewritten as above.
   bits between machines, and so can a cosine near 0.90. On arm64, Go may also fuse the
   multiply-add in `mock.Cosine`, so a cosine near 0.90 or 0.85 can flip there even on the same
   cache. → A result is reproducible per cache file and per architecture. The report prints the
-  cache's sha256 and `runtime.GOARCH`, the results file records the `tei` image digest, and the
+  cache's sha256 and `runtime.GOARCH`, the results file records the `tei` image, and the
   one real run is done on amd64, as the synthetic baseline is. This is also why the run is not
   gated.
 - **[Ten conversations.]** The standard deviations are over ten values, and ten is a small
@@ -1011,7 +1069,7 @@ the two horizons, 9 and 63 days, and P2 and P4 were rewritten as above.
   run itself needs no sidecar. Batching is out of scope.
 - **[Most predictions are true by construction.]** P1, P2 (a) and (b), P3 and P4's sum follow
   from the constants, the dates or a planning probe. → The design says so, and so will the
-  README. Only P2 (c) and (d) are open, and Open Question 4 asks whether the build is worth it.
+  README. Only P2 (c) and (d) are open, and Open Question 1 asks whether the build is worth it.
 
 ## Migration Plan
 
@@ -1022,26 +1080,35 @@ machine that ran it can be deleted by hand.
 
 ## Open Questions
 
-The same four as `brainstorm.md`, each with a recommendation, for Franco's plan review.
-Observations as semantic memories, a second benchmark, a second score for merged evidence and
-the reviewers' order were decided at the review of 2026-11-22 (D8, D14, tasks.md).
+The same five as `brainstorm.md`, each with a recommendation, for Franco's plan review, in the
+order the visual plan's form asks them. Observations as semantic memories, a second benchmark
+and the reviewers' order were decided at the review of 2026-11-22 (D14, tasks.md).
 
-1. **Fetch: the Go flag or a shell script?** Franco asked for "a fetch script with a pinned
-   checksum". Recommended: the Go flag `-fetch` (D3). There is one copy of the pin, which the
-   loader checks on every run anyway, and the data directory differs per operating system,
-   which the Go code takes from `os.UserCacheDir`.
-2. **The thresholds that make the predictions checkable:** 0.05 for "near zero", and 319 plus
-   or minus 10% for the merge count. Recommended: keep them. The alternative is to print the
-   figures with no "held" verdict at all. They may change at the plan review and not after the
-   run.
-3. **May this change publish the results table in the README?** The table holds aggregate
-   numbers computed from CC BY-NC 4.0 data, and this repository's own license is still "TBD".
-   Recommended: yes, with the attribution the license asks for and no data text. The
-   alternative is to keep the recorded output in the change's `results/` directory and leave
-   the README table out until the license is set.
-4. **Is the build worth it?** This design says most of the result follows from the constants.
-   What the build adds: a checkable number on data this project did not generate, the one
-   open question (P2 (c) and (d)), the dedup finding measured by the pipeline itself, and a
+1. **Is the build worth it?** This design says most of the result follows from the constants.
+   What the build adds: a checkable number on data this project did not generate, two clauses
+   of P2, (c) and (d), that are open, the dedup finding measured by the pipeline itself, and a
    harness that a typed benchmark could reuse. Recommended: build this cut version. The
    alternative is not to build, and to write the measured facts (the date gaps, the horizons,
    the merge counts of the planning probe) into the README as an analysis.
+2. **Fetch: the Go flag or a shell script?** Franco asked for "a fetch script with a pinned
+   checksum". Recommended: the Go flag `go run ./cmd/eval-locomo -fetch` (D3). There is one copy
+   of the pin, which the loader checks on every run anyway, and the data directory comes from
+   `os.UserCacheDir`, which differs per operating system. The alternative is a shell script. It
+   matches the request word for word. The script takes a target path; the loader still checks
+   the pin in Go on every run, so the pin exists in two places.
+3. **The thresholds that make the predictions checkable:** 0.05 for "near zero", and 319 plus
+   or minus 10% (287 to 351) for the merge count. Recommended: keep them. The alternative is to
+   print the figures with no "held" verdict at all. They may change at the plan review and not
+   after the run. To change only one of the two, say so in a comment.
+4. **How is a merged evidence turn scored?** Recommended: as a miss, kept in the denominator
+   (D8). The turn's text is not in the store, so no recall can return it. The alternative: the
+   label follows the merge to its target. That credits a memory whose text is not the evidence,
+   and it brings back a second score. Either is fixed before the run.
+5. **May the results be committed before this repository's license is set?** The plan commits
+   both the README table and the recorded output in the change's `results/` directory. Both
+   are computed from CC BY-NC 4.0 data, and this repository's own license is still "TBD".
+   Recommended: yes, with the attribution the license asks for and no data text. The basis:
+   they are aggregate numbers, counts and hashes, not the data. The alternative: keep the
+   recorded output local and uncommitted, and let the PR carry the code, the tests and a README
+   section without figures, until the license is set. `plan.md` Tasks 10 and 11 say what
+   changes under the alternative.

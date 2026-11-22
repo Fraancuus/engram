@@ -68,8 +68,9 @@ the question's index instead.
 ### Requirement: Every run verifies the data file
 `locomo.Load(path, wantSHA, size)` MUST read at most `size + 1` bytes, MUST hash and parse the same
 bytes, and MUST refuse a file over `size` bytes or with another sha256 before parsing, with an error
-naming the path, the expected sha256 and `go run ./cmd/eval-locomo -fetch`. Every mode of
-`cmd/eval-locomo` that reads the data MUST call it with the pinned sha256 and size.
+naming the path, the expected sha256 and `go run ./cmd/eval-locomo -fetch`. `-fetch`, `-embed`
+and a run MUST each call it with the pinned sha256 and size. `-fetch` MUST check the file with
+`Load` only, its size and its sha256; the loader self-check runs in `-embed` and in a run.
 
 #### Scenario: Edited file
 - **WHEN** one byte of the fixture is changed and `Load` is called with the fixture's original sha256 and size
@@ -132,7 +133,7 @@ be skipped and counted. Repairs and drops MUST be counted over categories 1 to 4
 - **THEN** it is skipped and `Stats.NoEvidence` counts it
 
 ### Requirement: Loader self-check
-On the pinned file, `cmd/eval-locomo` MUST compare the `Stats` that `Load` returns with constants:
+On the pinned file, `-embed` and a run MUST compare the `Stats` that `Load` returns with constants:
 10 conversations, 272 sessions, 5,882 turns, 1,226 with a caption, 1,986 questions, 446 in category
 5, 1,540 in categories 1 to 4, 4 without evidence, 1,536 scored, 2 ids repaired and 3 dropped. On any
 difference it MUST say that this is a loader defect, that nothing was scored and nothing should be
@@ -194,8 +195,8 @@ question's index.
 - **THEN** it returns an error naming that field and both values
 
 #### Scenario: Missing vector
-- **WHEN** the cache lacks the vector of one question
-- **THEN** `Run` returns an error naming the conversation, the question's index and `-embed`, the error does not contain the question's text, and no replay has run
+- **WHEN** the cache lacks the vector of one question, or of one turn
+- **THEN** `Run` returns no results and an error that names the conversation, the question's index or the turn's `dia_id`, and `-embed`, and the error does not contain the text
 
 ### Requirement: Replay on virtual time
 Each conversation and arm MUST get a fresh `mock.MemStore`, `mock.LookupEmbedder`, `eval.Clock` and
@@ -238,7 +239,7 @@ sweep only.
 On the last day only, after its sessions are written and before its sweep, the replay MUST ask every
 scored question in file order through `Tools.Recall` with the question's text, the conversation's
 namespace and k 5, with the clock at the latest session's time. Recall's soft threshold and
-reinforcement MUST apply as shipped.
+reinforcement MUST apply unchanged, and recall MUST NOT run a rerank stage: the blend decides the order.
 
 #### Scenario: Evidence in the latest session
 - **WHEN** a question's only evidence turn is in the latest session and its vector equals that turn's
@@ -296,9 +297,9 @@ denominator.
 ### Requirement: Aggregates and the age table
 Each metric MUST be the mean over a conversation's scored questions, reported as mean and sample
 standard deviation over the conversations. The age table MUST pool (question, evidence turn) pairs,
-aged in days from the turn's session to the latest one, in buckets age ≤ 9, 9 < age ≤ 63 and
-age > 63. Each pair MUST weigh 1/n, n its question's distinct evidence turns. A bucket's figure
-MUST be the weight of its pairs in the top 5 over its total weight, printed beside its raw pair count.
+aged in days from its session to the latest, in buckets age ≤ 9, 9 < age ≤ 63 and age > 63, each pair
+weighing 1/n, n its question's distinct evidence turns. A bucket's figure MUST be the weight of
+its pairs in the top 5 over its total weight, to six decimals, beside its raw pair count.
 
 #### Scenario: Age bucket edges at fixed virtual time
 - **WHEN** evidence turns are exactly 9 days, 9 days and one second, exactly 63 days, and 63 days and one second older than the latest session
@@ -339,6 +340,10 @@ the per-conversation table. Every table MUST label the third arm `type-aware (ep
 #### Scenario: The third arm's label
 - **WHEN** the report is printed
 - **THEN** the arm table, the age table and the per-conversation table each label the third arm's rows `type-aware (episodic only)`, and no row is labelled `type-aware` alone
+
+#### Scenario: Number formats
+- **WHEN** the report is printed for the fixture
+- **THEN** each mean±std cell has three decimals on both sides, each age cell is a figure with six decimals followed by its raw pair count, as in `1.000000 (4 pairs)`, and an empty age bucket prints `n/a (0 pairs)`
 
 ### Requirement: Caption
 Line 2 of the report MUST be this caption, verbatim, and it MUST NOT be repeated at the end: "With

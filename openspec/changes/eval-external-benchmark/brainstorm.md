@@ -26,10 +26,10 @@ design is fixed.
 | May it be copied into this repository | Only for non-commercial use, with attribution. This repository's own license is still "TBD" | Yes |
 | Size | One file, 2,805,274 bytes: 10 conversations, 272 sessions, 5,882 turns, 1,986 questions | Oracle 15 MB, S 277 MB, M 2.7 GB; 500 questions each; S has 246,750 turns |
 | Dates | Every session is dated. Turns and questions are not. Sessions of one conversation span 167 to 294 days | Every session and question is dated, but the paper assigns the dates at random. Median span of a history in S: 10.6 days |
-| Evidence older than 30 days when the question is asked | 76.8% (questions asked after the last session, the benchmark's own protocol) | 12.7% |
+| Evidence older than 30 days when the question is asked | 76.8% (questions asked after the last session, the benchmark's own protocol; all five categories, before this loader's normalisation, text-only format) | 12.7% |
 | Relevance labels | Turn level (`evidence`: dialog ids), on 1,982 of 1,986 questions | Session level is complete; turn level is missing for 94 evidence sessions |
 | Time to embed once on this machine's CPU sidecar | About 40 s | Oracle 15 min; S about 4 h |
-| Turns that `remember` would merge into an earlier turn (index score 0.95, raw cosine 0.90) | 5.4% to 8.4%, by content format | 31% in the oracle file |
+| Turns merged into an earlier turn at the dedup threshold (index score 0.95, raw cosine 0.90) | A store simulation: 319 of 5,882 (5.42%) with the benchmark's own string, 494 (8.40%) with the text-only format | 31% of the oracle file's turns are at or above raw cosine 0.90 to an earlier turn of their history: an upper bound on the merge rate, not a store simulation |
 
 Other candidates were surveyed (PerLTQA, ES-MemEval, MemoryBank, MSC/DMR, MemoryAgentBench). None
 beats the two on license, size, dates and labels together.
@@ -89,10 +89,12 @@ is reported as it comes.
 - **Cons**: the dates are assigned at random and 87% of the evidence is under 30 days old at
   question time, inside the sweep's grace period, so the three arms would hold nearly the same
   evidence by construction. About 4 hours of CPU embedding for S, which is where the pull towards a
-  GPU starts. 31% of turns would merge at the product's dedup threshold. Turn-level labels are
-  incomplete.
+  GPU starts. 31% of the oracle file's turns sit at or above raw cosine 0.90 to an earlier turn
+  of their history, an upper bound on what the product's dedup would merge. Turn-level labels
+  are incomplete.
 - **Why not chosen**: it would mostly measure retrieval quality, which D1 of the M5 design already
-  argued cannot reorder the arms, at a hundred times the cost.
+  argued cannot reorder the arms, at a few hundred times the embedding time (about 40 seconds
+  against about 4 hours).
 
 ### Alternative C: a `-dataset` flag on `cmd/eval`, code inside package `eval`
 - **Approach**: generalise `eval.Dataset`, `Run` and `WriteTable` so that one binary runs either
@@ -121,7 +123,7 @@ Alternative A, with the structure the architect ruled (AGREE WITH CHANGES, 2026-
   existing `eval` file is edited, and the metric maths is not copied, so the two tables cannot
   drift apart.
 - `cmd/eval-locomo`: flags `-fetch`, `-embed` and `-dir`. There is no `-k` flag: k is the
-  constant 5. It is the only place that imports `inference`.
+  constant 5. Its `main.go` is the only new file that imports `inference`.
 - Data and vectors live under `os.UserCacheDir()/engram/locomo/`, outside the checkout.
   `.gitignore` covers them if `-dir` points inside it.
 - No CI job, no gate, no baseline file. Fixture tests run under the existing `go test -race ./...`.
@@ -157,7 +159,8 @@ and that run happens once, during apply, after Franco has approved the design.
 9. **Dedup keeps the shipped behaviour.** A merged write is not an error in this run. An evidence
    turn that was merged, or pruned, has no memory of its own and counts as a miss; it stays in the
    denominator. The line "evidence turns with no memory of their own (merged at write)" is the
-   dedup finding. No second score lets the label follow the merge.
+   dedup finding. No second score lets the label follow the merge. Open Question 4 asks Franco
+   to confirm this scoring before the run.
 10. **Scoring: the eval's own four metric functions, `k` 5, rerank none**, the synthetic run's
     defaults.
 11. **One fixed breakdown:** by age of the evidence when asked, in buckets that follow recall's
@@ -172,29 +175,39 @@ and that run happens once, during apply, after Franco has approved the design.
 
 ## Open Questions
 
-1. **Fetch: the Go flag or a shell script?** Franco asked for "a fetch script with a pinned
+In the order the visual plan's form asks them.
+
+1. **Is the build worth it?** The design itself says most of the result follows from the
+   constants. What the build adds: a checkable number on data this project did not generate,
+   two clauses of P2, (c) and (d) in `design.md`, that are open, the dedup finding measured by
+   the pipeline itself, and a harness that a typed benchmark could reuse. Recommended: build
+   this cut version. The alternative is not to build, and to write the measured facts (the date
+   gaps, the horizons, the merge counts of the planning probe) into the README as an analysis.
+2. **Fetch: the Go flag or a shell script?** Franco asked for "a fetch script with a pinned
    checksum". Recommended: the Go flag `go run ./cmd/eval-locomo -fetch`. There is one copy of
    the pin, which the loader checks on every run anyway, and the data directory differs per
-   operating system, which the Go code takes from `os.UserCacheDir`.
-2. **The thresholds that make the predictions checkable:** 0.05 for "near zero", and 319 plus or
+   operating system, which the Go code takes from `os.UserCacheDir`. The alternative is a shell
+   script. It matches the request word for word. The script takes a target path; the loader
+   still checks the pin in Go on every run, so the pin exists in two places.
+3. **The thresholds that make the predictions checkable:** 0.05 for "near zero", and 319 plus or
    minus 10% for the merge count. Recommended: keep them. The alternative is to print the figures
-   with no "held" verdict at all. They may change at the plan review and not after the run.
-3. **May this change publish the results table in the README?** The table holds aggregate
-   numbers computed from CC BY-NC 4.0 data, and this repository's own license is still "TBD".
-   Recommended: yes, with the attribution the license asks for and no data text. The alternative
-   is to keep the recorded output in the change's `results/` directory and leave the README table
-   out until the license is set.
-4. **Is the build worth it?** The design itself says most of the result follows from the
-   constants. What the build adds: a checkable number on data this project did not generate, the
-   one open question (P2 (c) and (d) in `design.md`), the dedup finding measured by the pipeline
-   itself, and a harness that a typed benchmark could reuse. Recommended: build this cut version.
-   The alternative is not to build, and to write the measured facts (the date gaps, the horizons,
-   the merge counts of the planning probe) into the README as an analysis.
+   with no "held" verdict at all. They may change at the plan review and not after the run. To
+   change only one of the two, say so in a comment.
+4. **How is a merged evidence turn scored?** Recommended: as a miss, kept in the denominator.
+   The turn's text is not in the store, so no recall can return it. The alternative: the label
+   follows the merge to its target. That credits a memory whose text is not the evidence, and
+   it brings back a second score. Either is fixed before the run.
+5. **May the results be committed before this repository's license is set?** The plan commits
+   both the README table and the recorded output in the change's `results/` directory, and this
+   repository's own license is still "TBD". Recommended: yes, with the attribution the license
+   asks for and no data text; the basis is that they are aggregate numbers, counts and hashes.
+   The alternative is to keep the recorded output local and uncommitted, and let the PR carry
+   the code, the tests and a README section without figures, until the license is set.
 
 Decided, no longer open: LoCoMo's observations are not loaded as semantic memories (they rely on
 LLM extraction and break the condition of one mapping); a second benchmark is out of scope (the
-condition of one benchmark); merged evidence has one score (key decision 9); the project
-reviewers run before the one real run (`openspec/config.yaml`).
+condition of one benchmark); the project reviewers run before the one real run
+(`openspec/config.yaml`).
 
 ## After review (2026-11-22)
 
@@ -202,9 +215,9 @@ A skeptic review and a scope check read the plan before any run. What they chang
 
 - The age buckets moved from 30 and 90 days to the recall horizons, 9 and 63 days, and each
   pair now weighs 1/n, so that a question with many evidence turns does not dominate.
-- P2 was split into its cost, which follows from the arithmetic, and its benefit, the one open
-  question. P4 keeps only none's sum. The design names the ways each prediction can fail, says
-  which predictions are true by construction, and fixes the verdict rules.
+- P2 was split into its cost, which follows from the arithmetic, and its benefit, two open
+  clauses, P2 (c) and (d). P4 keeps only none's sum. The design names the ways each prediction
+  can fail, says which predictions are true by construction, and fixes the verdict rules.
 - The second score for merged evidence, the breakdown by category and the tests that re-check
   shipped `mcp` and decay behaviour were cut.
 - The cache is keyed by hashes and holds no text; no error prints benchmark text; tests use
