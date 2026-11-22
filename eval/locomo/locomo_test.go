@@ -1,14 +1,23 @@
 package locomo
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Fraancuus/engram"
 )
 
 const fixturePath = "testdata/tiny.json"
@@ -241,4 +250,220 @@ func TestLoadSkipsAndCounts(t *testing.T) {
 			t.Errorf("%s questions = %v, want %v", c.ID, got, want[c.ID])
 		}
 	}
+}
+
+// fixtureStrings are the turn, question, answer and caption strings of tiny.json that no
+// cache, error or report may print.
+var fixtureStrings = []string{
+	"Hi Ben!", "Hello Ana, how was the hike?", "The trail was muddy but fun.",
+	"I bought new boots yesterday.", "My sister moved to Lisbon.", "What a bright kite.",
+	"I flew it at the beach.", "Next time I will come too.", "a photo of a red kite",
+	"What did Ana and Ben talk about first?", "In which year did Ana hike?",
+	"Where did Ben's sister move?", "Where did Ana's sister move?", "Why does Ben like his boots?",
+	"What did Ana share with Ben?", "Where did Ben fly the kite?", "the hike", "Lisbon", "Porto",
+	"comfort", "at the beach",
+}
+
+// countingEmbedder records every text it is asked for. vec gives the vector of the i-th call;
+// err, when set, fails every call.
+type countingEmbedder struct {
+	calls []string
+	vec   func(i int, text string) engram.Vector
+	err   error
+}
+
+func (e *countingEmbedder) Embed(_ context.Context, text string) (engram.Vector, error) {
+	e.calls = append(e.calls, text)
+	if e.err != nil {
+		return nil, e.err
+	}
+	return e.vec(len(e.calls)-1, text), nil
+}
+
+func textKey(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func TestTexts(t *testing.T) {
+	t.Parallel()
+	convs, _ := loadFixture(t)
+	want := []string{
+		`Ana said, "Hi Ben!"`, // D1:1 and D3:1 of conv-a: once
+		`Ben said, "Hello Ana, how was the hike?"`,
+		`Ana said, "The trail was muddy but fun."`,
+		`Ben said, "I bought new boots yesterday."`,
+		`Ben said, "My sister moved to Lisbon."`,
+		`Ana said, "Hi Ben!" and shared a photo of a red kite`,
+		`Ben said, "What a bright kite."`,
+		`Ben said, "I flew it at the beach."`,
+		`Ana said, "Next time I will come too."`,
+		"What did Ana and Ben talk about first?",
+		"In which year did Ana hike?",
+		"Where did Ben's sister move?",
+		"What did Ana share with Ben?",
+		"Where did Ben fly the kite?",
+	} // not the category 5 question, not the question without evidence
+	slices.Sort(want)
+	if got := Texts(convs); !slices.Equal(got, want) {
+		t.Errorf("Texts = %q\nwant %q", got, want)
+	}
+}
+
+func TestEmbedOnePerCall(t *testing.T) {
+	t.Parallel()
+	h := Header{DataSHA256: "abc", Model: "m", Dim: 3}
+	texts := []string{"alpha", "bravo", "charlie", "delta", "echo"}
+	vec := func(i int, _ string) engram.Vector { return engram.Vector{float32(i), 1, 0} }
+
+	t.Run("one call per text, in order", func(t *testing.T) {
+		e := &countingEmbedder{vec: vec}
+		var progress bytes.Buffer
+		c, err := Embed(context.Background(), e, h, texts, &progress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(e.calls, texts) {
+			t.Errorf("calls = %q, want %q", e.calls, texts)
+		}
+		if c.Header != h || len(c.Vectors) != len(texts) {
+			t.Fatalf("cache header %+v with %d vectors, want %+v with %d", c.Header, len(c.Vectors), h, len(texts))
+		}
+		for i, text := range texts {
+			if got := c.Vectors[textKey(text)]; !slices.Equal(got, vec(i, text)) {
+				t.Errorf("vector of text %d = %v, want %v", i, got, vec(i, text))
+			}
+		}
+		if got := progress.String(); got != "embedded 5 of 5\n" {
+			t.Errorf("progress = %q, want one line after the last text", got)
+		}
+	})
+
+	t.Run("a progress line every 500 texts", func(t *testing.T) {
+		many := make([]string, 1001)
+		for i := range many {
+			many[i] = fmt.Sprintf("t%04d", i)
+		}
+		var progress bytes.Buffer
+		if _, err := Embed(context.Background(), &countingEmbedder{vec: vec}, h, many, &progress); err != nil {
+			t.Fatal(err)
+		}
+		want := "embedded 500 of 1001\nembedded 1000 of 1001\nembedded 1001 of 1001\n"
+		if got := progress.String(); got != want {
+			t.Errorf("progress = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("wrong width refused by index", func(t *testing.T) {
+		e := &countingEmbedder{vec: func(i int, text string) engram.Vector {
+			if i == 3 {
+				return engram.Vector{1, 0}
+			}
+			return vec(i, text)
+		}}
+		_, err := Embed(context.Background(), e, h, texts, io.Discard)
+		if err == nil {
+			t.Fatal("Embed accepted a 2-dim vector under dim 3")
+		}
+		for _, part := range []string{"text index 3", "2-dim", "want 3"} {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("error %q does not name %q", err, part)
+			}
+		}
+		if strings.Contains(err.Error(), "delta") {
+			t.Errorf("error %q quotes the text", err)
+		}
+	})
+}
+
+func TestCacheRoundTrip(t *testing.T) {
+	t.Parallel()
+	convs, _ := loadFixture(t)
+	texts := Texts(convs)
+	h := Header{DataSHA256: "abc", Model: Model, Dim: 3}
+	// Thirds and a tiny value check that a float32 reads back exactly.
+	vec := func(i int, _ string) engram.Vector { return engram.Vector{float32(i) / 3, 0.1, -1e-7} }
+	c, err := Embed(context.Background(), &countingEmbedder{vec: vec}, h, texts, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vectors.json")
+	if err := WriteCache(path, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadCache(path, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Header != h || len(got.Vectors) != len(texts) || !maps.EqualFunc(got.Vectors, c.Vectors, slices.Equal) {
+		t.Errorf("read back %+v with %d vectors, want %+v with %d", got.Header, len(got.Vectors), h, len(texts))
+	}
+	for i, text := range texts {
+		if v, ok := got.Vectors[textKey(text)]; !ok || !slices.Equal(v, vec(i, text)) {
+			t.Errorf("text %d: vector %v (found %v), want %v under its sha256", i, v, ok, vec(i, text))
+		}
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- test temp path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := textKey(string(data)); got.SHA256 != want {
+		t.Errorf("Cache.SHA256 = %q, want the file's %q", got.SHA256, want)
+	}
+	for _, s := range fixtureStrings {
+		if bytes.Contains(data, []byte(s)) {
+			t.Errorf("cache file holds fixture text %q", s)
+		}
+	}
+	if tmp, _ := filepath.Glob(filepath.Join(dir, "eval-locomo-*.tmp")); len(tmp) > 0 {
+		t.Errorf("temporary files left: %v", tmp)
+	}
+}
+
+func TestReadCacheRefusesStale(t *testing.T) {
+	t.Parallel()
+	h := Header{DataSHA256: "aaa", Model: "model-x", Dim: 3}
+	path := filepath.Join(t.TempDir(), "vectors.json")
+	if err := WriteCache(path, &Cache{Header: h, Vectors: map[string]engram.Vector{"k": {1, 2, 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		want  Header
+		parts []string
+	}{
+		{"data_sha256", Header{DataSHA256: "bbb", Model: "model-x", Dim: 3}, []string{"data_sha256", `"aaa"`, `"bbb"`, "-embed"}},
+		{"model", Header{DataSHA256: "aaa", Model: "model-y", Dim: 3}, []string{"model", `"model-x"`, `"model-y"`, "-embed"}},
+		{"dim", Header{DataSHA256: "aaa", Model: "model-x", Dim: 4}, []string{"dim", `"3"`, `"4"`, "-embed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ReadCache(path, tc.want)
+			if err == nil {
+				t.Fatal("ReadCache accepted a stale header")
+			}
+			for _, part := range tc.parts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q does not name %s", err, part)
+				}
+			}
+		})
+	}
+
+	t.Run("vector shorter than dim", func(t *testing.T) {
+		short := filepath.Join(t.TempDir(), "vectors.json")
+		if err := WriteCache(short, &Cache{Header: h, Vectors: map[string]engram.Vector{"k": {1, 2}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadCache(short, h); err == nil || !strings.Contains(err.Error(), "2-dim") {
+			t.Fatalf("ReadCache error = %v, want one naming the 2-dim vector", err)
+		}
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		_, err := ReadCache(filepath.Join(t.TempDir(), "vectors.json"), h)
+		if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "go run ./cmd/eval-locomo -embed") {
+			t.Fatalf("ReadCache error = %v, want fs.ErrNotExist naming go run ./cmd/eval-locomo -embed", err)
+		}
+	})
 }
