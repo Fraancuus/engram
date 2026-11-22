@@ -83,6 +83,10 @@ func newArm(decay engram.DecayModel, byText map[string]engram.Vector) *arm {
 	}
 	store := mock.NewMemStore()
 	clock := &eval.Clock{}
+	// No log line of the pipeline can print benchmark text. Every content and question string is
+	// registered in the lookup embedder before the replay, Remember and Recall get the same
+	// strings unmodified, and rerank is off, so the embedder's "text not registered" error,
+	// which quotes its input, cannot be reached.
 	tools := mcp.NewTools(emb, mock.CosineReranker{Embedder: emb}, decay, store, clock,
 		mcp.WithIDGenerator(sequentialIDs()), mcp.WithoutRerank())
 	return &arm{decay: decay, store: store, tools: tools, clock: clock,
@@ -293,6 +297,9 @@ func vectors(conv Conversation, c *Cache) (map[string]engram.Vector, error) {
 func Run(ctx context.Context, convs []Conversation, st Stats, c *Cache) (*Results, error) {
 	byText := make([]map[string]engram.Vector, len(convs))
 	for i, conv := range convs { // every vector is checked before any replay starts
+		if len(conv.Sessions) == 0 {
+			return nil, fmt.Errorf("conversation %s has no session", conv.ID)
+		}
 		m, err := vectors(conv, c)
 		if err != nil {
 			return nil, err

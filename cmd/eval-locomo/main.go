@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"time"
 
@@ -65,6 +66,10 @@ func run(args []string, stdout, stderr io.Writer, p pin, teiURL string, newEmbed
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
+	if flags.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "unexpected argument %q\n", flags.Arg(0))
+		return 2
+	}
 	if *fetch && *embed {
 		_, _ = fmt.Fprintln(stderr, "-fetch and -embed are mutually exclusive")
 		return 2
@@ -78,15 +83,18 @@ func run(args []string, stdout, stderr io.Writer, p pin, teiURL string, newEmbed
 		}
 		dir = filepath.Join(base, "engram", "locomo")
 	}
-	ctx := context.Background()
 	var err error
 	switch {
 	case *fetch:
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
 		err = doFetch(ctx, stderr, p, dir)
 	case *embed:
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
 		err = doEmbed(ctx, stderr, p, dir, teiURL, newEmbedder)
 	default:
-		err = doRun(ctx, stdout, p, dir)
+		err = doRun(context.Background(), stdout, p, dir)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
@@ -111,7 +119,7 @@ func load(p pin, dir string) ([]locomo.Conversation, locomo.Stats, error) {
 // that is exactly the pinned size and sha256.
 func doFetch(ctx context.Context, stderr io.Writer, p pin, dir string) error {
 	path := filepath.Join(dir, dataFile)
-	if _, _, err := locomo.Load(path, p.sha256, p.size); err == nil { // the self-check runs in -embed and the run
+	if err := locomo.Verify(path, p.sha256, p.size); err == nil { // size and sha256 only: a loader defect must never cause a second download
 		_, _ = fmt.Fprintf(stderr, "%s is already there and verified\n", path)
 		return nil
 	}

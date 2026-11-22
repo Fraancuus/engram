@@ -184,6 +184,17 @@ func TestRunRefusesMissingVector(t *testing.T) {
 	}
 }
 
+func TestRunRefusesConversationWithoutSession(t *testing.T) {
+	t.Parallel()
+	convs, st := loadFixture(t)
+	vecs := fixtureVectors(t, convs)
+	convs = append(convs, Conversation{ID: "conv-empty"})
+	r, err := Run(context.Background(), convs, st, cacheOf(vecs))
+	if err == nil || r != nil || !strings.Contains(err.Error(), "conv-empty") {
+		t.Fatalf("Run = (%v, %v), want no results and an error naming conv-empty", r, err)
+	}
+}
+
 func TestRunWriteBranches(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2023, 1, 1, 0, 29, 0, 0, time.UTC)
@@ -724,7 +735,16 @@ func TestWriteTableReturnsWriteError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []int{0, 300, 1500} { // header, arm table, later tables
+	var full bytes.Buffer
+	if err := WriteTable(&full, r); err != nil {
+		t.Fatal(err)
+	}
+	out := full.String()
+	arm := strings.Index(out, "\narm ")
+	if arm < 0 {
+		t.Fatalf("no arm table in:\n%s", out)
+	}
+	for _, n := range []int{0, arm + 20, len(out) - 5} { // header, the arm table, the last table
 		if err := WriteTable(&failAfter{n: n}, r); err == nil || err.Error() != "disk full" {
 			t.Fatalf("WriteTable with a writer failing after %d bytes returned %v, want disk full", n, err)
 		}
@@ -840,6 +860,13 @@ func TestWriteTable(t *testing.T) {
 			}
 			i++
 		}
+	}
+
+	// One whole per-conversation row, every cell: conv-a under type-aware has 6 turns, 2 of them
+	// within 30 days and 6 within 82, 2 present, 0 merged and recall@5 0.333. Swapping two
+	// columns' sources in report.go changes a cell here.
+	if got := strings.Fields(lines[pc+4]); !slices.Equal(got, []string{"conv-a", "type-aware", "(episodic", "only)", "6", "2", "6", "2", "0", "0.333"}) {
+		t.Errorf("conv-a type-aware row = %q, want 6 turns, 2 within 30d, 6 within 82d, 2 present, 0 merged, recall 0.333", lines[pc+4])
 	}
 
 	// Outside the caption, the third arm is never labelled type-aware alone.

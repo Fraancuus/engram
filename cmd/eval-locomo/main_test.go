@@ -133,7 +133,7 @@ func noTemp(t *testing.T, dir string) {
 
 func TestFlags(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"-fetch", "-embed"}, {"-k", "10"}} {
+	for _, args := range [][]string{{"-fetch", "-embed"}, {"-k", "10"}, {"embed"}, {"-embed", "x"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			srv, requests := server(t, http.StatusOK, nil)
 			_, p := fixture(t)
@@ -142,6 +142,11 @@ func TestFlags(t *testing.T) {
 			var out, errb bytes.Buffer
 			if code := run(append(args, "-dir", dir), &out, &errb, p, teiURL, noEmbedder(t)); code != 2 {
 				t.Errorf("exit %d, want 2; stderr %q", code, errb.String())
+			}
+			if args[0] == "embed" || args[len(args)-1] == "x" {
+				if want := fmt.Sprintf("unexpected argument %q", args[len(args)-1]); !strings.Contains(errb.String(), want) {
+					t.Errorf("stderr %q does not say %s", errb.String(), want)
+				}
 			}
 			if n := requests.Load(); n != 0 {
 				t.Errorf("%d requests, want none", n)
@@ -203,19 +208,26 @@ func TestFetchRefusesWrongBytes(t *testing.T) {
 	data, _ := fixture(t)
 	changed := slices.Clone(data)
 	changed[len(changed)/2] ^= 1
+	longer := append(slices.Clone(data), '\n')
+	longerSum := sha256.Sum256(longer)
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   []byte
+		pinSHA string   // the sha256 to pin instead of the fixture's, when set
 		parts  []string // beyond the URL
 	}{
-		{"wrong bytes", http.StatusOK, changed, []string{"sha256"}},
-		{"one byte too many", http.StatusOK, append(slices.Clone(data), '\n'), []string{"sha256"}},
-		{"status 404", http.StatusNotFound, nil, []string{"404"}},
+		{"wrong bytes", http.StatusOK, changed, "", []string{"sha256"}},
+		// The longer body's own sha256 is pinned, so only the size check can refuse it.
+		{"one byte too many", http.StatusOK, longer, hex.EncodeToString(longerSum[:]), []string{fmt.Sprintf("got %d bytes", len(data)+1), fmt.Sprintf("want %d bytes", len(data))}},
+		{"status 404", http.StatusNotFound, nil, "", []string{"404"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := server(t, tc.status, tc.body)
 			_, p := fixture(t)
+			if tc.pinSHA != "" {
+				p.sha256 = tc.pinSHA
+			}
 			p.url = srv.URL + "/data/locomo10.json"
 			dir := t.TempDir()
 			var out, errb bytes.Buffer
@@ -235,6 +247,27 @@ func TestFetchRefusesWrongBytes(t *testing.T) {
 				t.Errorf("%d files left in the data directory, want none", len(entries))
 			}
 		})
+	}
+}
+
+// A file with the pinned size and sha256 that the loader cannot parse is still a valid
+// download: -fetch keeps it and makes no request.
+func TestFetchKeepsUnparsableButPinnedFile(t *testing.T) {
+	t.Parallel()
+	data := []byte("not json at all")
+	sum := sha256.Sum256(data)
+	srv, requests := server(t, http.StatusOK, data)
+	p := pin{url: srv.URL, sha256: hex.EncodeToString(sum[:]), size: int64(len(data))}
+	dir := dataDir(t, data)
+	var out, errb bytes.Buffer
+	if code := run([]string{"-fetch", "-dir", dir}, &out, &errb, p, teiURL, noEmbedder(t)); code != 0 {
+		t.Fatalf("exit %d, want 0; stderr %q", code, errb.String())
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("%d requests, want none", n)
+	}
+	if path := filepath.Join(dir, "locomo10.json"); !strings.Contains(errb.String(), path) {
+		t.Errorf("stderr %q does not name %s", errb.String(), path)
 	}
 }
 

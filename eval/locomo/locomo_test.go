@@ -80,20 +80,21 @@ func TestLoadRefusesWrongSHA(t *testing.T) {
 	changed := slices.Clone(data)
 	changed[len(changed)/2] ^= 1
 	changedPath, _, _ := writeData(t, changed)
-	longerPath, _, _ := writeData(t, append(slices.Clone(data), '\n'))
+	// The longer file's own sha256 is pinned, so only the size check can refuse it.
+	longerPath, longerSHA, _ := writeData(t, append(slices.Clone(data), '\n'))
 	for _, tc := range []struct {
-		name, path, want string
+		name, path, want, only string // only: a part of the error that only this refusal produces
 	}{
-		{"all-zero hash", fixturePath, strings.Repeat("0", 64)},
-		{"one byte changed", changedPath, sha},
-		{"one byte over the size", longerPath, sha},
+		{"all-zero hash", fixturePath, strings.Repeat("0", 64), "has sha256"},
+		{"one byte changed", changedPath, sha, "has sha256"},
+		{"one byte over the size", longerPath, longerSHA, fmt.Sprintf("is over %d bytes", size)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			convs, _, err := Load(tc.path, tc.want, size)
 			if err == nil {
 				t.Fatalf("Load accepted %s", tc.path)
 			}
-			for _, part := range []string{tc.path, tc.want, "go run ./cmd/eval-locomo -fetch"} {
+			for _, part := range []string{tc.path, tc.want, tc.only, "go run ./cmd/eval-locomo -fetch"} {
 				if !strings.Contains(err.Error(), part) {
 					t.Errorf("error %q does not name %q", err, part)
 				}

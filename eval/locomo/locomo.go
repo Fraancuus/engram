@@ -89,26 +89,43 @@ type (
 	}
 )
 
-// Load reads the LoCoMo file at path, at most size+1 bytes. It refuses the file unless it is
-// at most size bytes and its sha256 is wantSHA, then parses the same bytes and returns its
-// conversations and the counts of what it read.
-func Load(path, wantSHA string, size int64) ([]Conversation, Stats, error) {
+// Verify reports whether the file at path is at most size bytes and has sha256 wantSHA. It does
+// not parse, so a loader defect cannot make a good file look bad.
+func Verify(path, wantSHA string, size int64) error {
+	_, err := readVerified(path, wantSHA, size)
+	return err
+}
+
+// readVerified reads at most size+1 bytes of path and refuses them unless they are at most
+// size bytes with sha256 wantSHA.
+func readVerified(path, wantSHA string, size int64) ([]byte, error) {
 	const fetch = "fetch it with go run ./cmd/eval-locomo -fetch"
 	f, err := os.Open(path) // #nosec G304 -- operator-supplied path
 	if err != nil {
-		return nil, Stats{}, fmt.Errorf("data file: %w; want sha256 %s, %s", err, wantSHA, fetch) // the error names path
+		return nil, fmt.Errorf("data file: %w; want sha256 %s, %s", err, wantSHA, fetch) // the error names path
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, size+1))
 	if err != nil {
-		return nil, Stats{}, fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	if int64(len(data)) > size {
-		return nil, Stats{}, fmt.Errorf("%s is over %d bytes; want sha256 %s, %s", path, size, wantSHA, fetch)
+		return nil, fmt.Errorf("%s is over %d bytes; want sha256 %s, %s", path, size, wantSHA, fetch)
 	}
 	sum := sha256.Sum256(data)
 	if got := hex.EncodeToString(sum[:]); got != wantSHA {
-		return nil, Stats{}, fmt.Errorf("%s has sha256 %s; want %s, %s", path, got, wantSHA, fetch)
+		return nil, fmt.Errorf("%s has sha256 %s; want %s, %s", path, got, wantSHA, fetch)
+	}
+	return data, nil
+}
+
+// Load reads the LoCoMo file at path, at most size+1 bytes. It refuses the file unless it is
+// at most size bytes and its sha256 is wantSHA, then parses the same bytes and returns its
+// conversations and the counts of what it read.
+func Load(path, wantSHA string, size int64) ([]Conversation, Stats, error) {
+	data, err := readVerified(path, wantSHA, size)
+	if err != nil {
+		return nil, Stats{}, err
 	}
 	var samples []rawSample
 	if err := json.Unmarshal(data, &samples); err != nil {

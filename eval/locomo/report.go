@@ -60,16 +60,18 @@ func WriteTable(out io.Writer, r *Results) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintf(tw, "\narm\tprecision@%d\trecall@%d\tndcg@%d\tmrr\twritten\tmerged\tpruned\tpresent\n", K, K, K)
 	var merged []string
-	evidenceTurns := 0
+	evidenceTurns := 0 // the same in every arm: it counts the questions' evidence, not the store
+	for _, c := range r.Arms[arms[0].name] {
+		evidenceTurns += c.EvidenceTurns
+	}
 	for _, am := range arms {
 		var prec, rec, ndcg, mrr []float64
 		var written, mergedTurns, present, mergedEvidence int
-		evidenceTurns = 0
 		for _, c := range r.Arms[am.name] {
 			prec, rec = append(prec, c.Precision), append(rec, c.Recall)
 			ndcg, mrr = append(ndcg, c.NDCG), append(mrr, c.MRR)
 			written, mergedTurns, present = written+c.Written, mergedTurns+c.Merged, present+c.Present
-			mergedEvidence, evidenceTurns = mergedEvidence+c.EvidenceMerged, evidenceTurns+c.EvidenceTurns
+			mergedEvidence += c.EvidenceMerged
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\n", label(am.name),
 			meanStd(prec), meanStd(rec), meanStd(ndcg), meanStd(mrr), written, mergedTurns, written-present, present)
