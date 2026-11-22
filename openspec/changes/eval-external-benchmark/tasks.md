@@ -59,15 +59,15 @@ vectors.
 
 `openspec/config.yaml` asks for the agents before verifying. A defect found here costs no second output, because no number exists yet. A finding is **blocking** when the reviewer files it as critical or important and a refuter does not overturn it. Every blocking finding is fixed and its fix re-reviewed before group 9.
 
-- [ ] 8.1 `reviewer` (opus) on the Go diff: `eval/export.go`, `eval/locomo/`, `cmd/eval-locomo/`. Resolve every blocking finding.
-- [ ] 8.2 `security-auditor` (fable) on the fetch path (the HTTPS download, the size cap, the sha256 check, the temporary file and rename), the bounded read and the JSON parsing in `Load`, the cache read, the files written under the data directory, and the rule that no error or log line prints benchmark text. Resolve every blocking finding.
-- [ ] 8.3 A skeptic pass (opus) on the whole branch, because the run is an experiment: try to refute each wiring claim of design.md D6 to D8 and each prediction's arithmetic and failure path against the code. Resolve every blocking finding. A change to "Fixed before the first run" goes back to Franco before group 10.
+- [x] 8.1 `reviewer` (opus) on the Go diff: `eval/export.go`, `eval/locomo/`, `cmd/eval-locomo/`. Resolve every blocking finding.
+- [x] 8.2 `security-auditor` (fable) on the fetch path (the HTTPS download, the size cap, the sha256 check, the temporary file and rename), the bounded read and the JSON parsing in `Load`, the cache read, the files written under the data directory, and the rule that no error or log line prints benchmark text. Resolve every blocking finding.
+- [x] 8.3 A skeptic pass (opus) on the whole branch, because the run is an experiment: try to refute each wiring claim of design.md D6 to D8 and each prediction's arithmetic and failure path against the code. Resolve every blocking finding. A change to "Fixed before the first run" goes back to Franco before group 10.
 
 ## 9. Verify, before the real run
 
-- [ ] 9.1 `go build ./...`, `go test -race -coverprofile=cover.out ./...`, `golangci-lint run ./...` and `graphify update .`. All pass; lint reports nothing for `eval/export.go`, `eval/locomo/` or `cmd/eval-locomo/`.
-- [ ] 9.2 Timing: `go test -race -count=1 ./eval/locomo/ ./cmd/eval-locomo/` shows each package under 5 s. Record both times in `verify.md`.
-- [ ] 9.3 The synthetic eval did not change (design.md D13). On the committed branch, record in `verify.md` three proofs. Files and gate output:
+- [x] 9.1 `go build ./...`, `go test -race -coverprofile=cover.out ./...`, `golangci-lint run ./...` and `graphify update .`. All pass; lint reports nothing for `eval/export.go`, `eval/locomo/` or `cmd/eval-locomo/`.
+- [x] 9.2 Timing: `go test -race -count=1 ./eval/locomo/ ./cmd/eval-locomo/` shows each package under 5 s. Record both times in `verify.md`.
+- [x] 9.3 The synthetic eval did not change (design.md D13). On the committed branch, record in `verify.md` three proofs. Files and gate output:
   - `git diff --stat origin/main...HEAD -- eval cmd/eval` lists only `eval/export.go` and files under `eval/locomo/`, all added;
   - `git diff --diff-filter=MDR --name-only origin/main...HEAD -- eval cmd/eval` prints nothing;
   - `git diff --quiet origin/main...HEAD -- eval/baseline.json` exits 0;
@@ -75,7 +75,7 @@ vectors.
   - in a new `d=$(mktemp -d)`, `git worktree add "$d/main" origin/main`, then `go run ./cmd/eval --ci` once there and once on the branch, each piped through `sed -E 's/[0-9.]+±[0-9.]+ ms//g; s/p50 +p95/p50 p95/; s/[[:space:]]+$//'` into `$d/main.txt` and `$d/branch.txt`: `diff "$d/main.txt" "$d/branch.txt"` prints nothing and both runs exit 0; then `git worktree remove "$d/main"` and delete `$d`;
   - and, as the third proof, the wall time of `go test -race -count=1 ./eval/` in the worktree of `main` and on the branch, recorded and not compared: two runs of the same tree differ. What bounds the time is that no test is added to package `eval`, which the `--stat` shows.
   The diffs compare commits, so `cover.out` from 9.1 is not part of them; it is gitignored too. Each `--ci` exit status is read with `${PIPESTATUS[0]}`, the status of `go run`, not of `sed`. If a file proof or the gate output differs, stop and report to Franco before group 10.
-- [ ] 9.4 Report the A/B/C table of the branch's `--ci` run, as a change to the eval requires.
+- [x] 9.4 Report the A/B/C table of the branch's `--ci` run, as a change to the eval requires.
 
 ## 10. The one real run and its record
 
