@@ -1080,6 +1080,22 @@ machine that ran it can be deleted by hand.
 
 ## Open Questions
 
+Closed on 2026-11-22. Franco answered the visual plan's form and chose the recommended option for
+each of the five, then "Apply with my answers above":
+
+1. The build is worth it: build this cut version.
+2. Fetch is the Go flag, `go run ./cmd/eval-locomo -fetch`. No shell script.
+3. The thresholds stay: 0.05 for "near zero", and 319 plus or minus 10% (287 to 351) for the
+   merge count.
+4. A merged evidence turn is scored as a miss and stays in the denominator. There is no second
+   score.
+5. The results may be committed before this repository's license is set: the README table and
+   the recorded output in `results/`, with the attribution and no data text.
+
+So nothing in "Fixed before the first run" changed at the review, and the alternative paths that
+`plan.md` Tasks 10 and 11 describe for question 5 do not apply. The questions as they were asked
+are kept below for the record.
+
 The same five as `brainstorm.md`, each with a recommendation, for Franco's plan review, in the
 order the visual plan's form asks them. Observations as semantic memories, a second benchmark
 and the reviewers' order were decided at the review of 2026-11-22 (D14, tasks.md).

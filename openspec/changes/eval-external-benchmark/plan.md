@@ -10,6 +10,8 @@
 
 **Spec:** `openspec/changes/eval-external-benchmark/design.md` (D1 to D14 and "Fixed before the first run"), the delta spec `openspec/changes/eval-external-benchmark/specs/eval-external-check/spec.md`, and `tasks.md` and `proposal.md` in the same directory. "Task N" below is group N of `tasks.md`.
 
+**Plan review, 2026-11-22.** Franco chose the recommended option for each open question of design.md and "Apply with my answers above": build this cut version; fetch through the Go flag `-fetch`; keep the thresholds 0.05 and 319 ± 10%; score a merged evidence turn as a miss; commit the README table and the recorded output with the attribution and no data text. Nothing in "Fixed before the first run" changed. Where Tasks 10 and 11 describe an alternative for uncommitted results, it does not apply.
+
 ## Global Constraints
 
 - **The integrity rule, above every other line of this plan.** The change is an experiment whose design is fixed before its one run. Until Franco has approved the design and Task 10 is reached, nobody downloads `locomo10.json`, nobody embeds its text and nobody runs an arm on it. Tasks 1 to 9 use only `eval/locomo/testdata/tiny.json` and vectors set in test code. Before Task 10, do not run `go run ./cmd/eval-locomo` in any mode, do not look for the data file on the machine, and do not compute any score for a real benchmark question. If a step would produce such a number, stop, do not look at it, and report.
