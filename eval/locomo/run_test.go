@@ -1,9 +1,12 @@
 package locomo
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"math"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -684,5 +687,156 @@ func TestRunBlendOrderNoRerank(t *testing.T) {
 	}
 	if want := []string{none.a.own["D1:1"], none.a.own["D2:1"]}; none.a.own["D1:1"] == "" || !slices.Equal(none.ids[0], want) {
 		t.Errorf("none: results %v, want %v, A then B", none.ids[0], want)
+	}
+}
+
+// fixtureReport runs the check over tiny.json and returns the printed report.
+func fixtureReport(t *testing.T) string {
+	t.Helper()
+	convs, st := loadFixture(t)
+	r, err := Run(context.Background(), convs, st, cacheOf(fixtureVectors(t, convs)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	WriteTable(&b, r)
+	return b.String()
+}
+
+func TestWriteTable(t *testing.T) {
+	t.Parallel()
+	out := fixtureReport(t)
+	lines := strings.Split(out, "\n")
+	if len(lines) < 7 {
+		t.Fatalf("report has %d lines:\n%s", len(lines), out)
+	}
+	const caption = "With every turn typed episodic, the type-aware arm differs from the uniform arm only by its rate constant (2 days against 14). This table shows what forgetting changes on text this project did not generate. It does not test whether type-aware decay beats uniform decay."
+	head := []string{
+		"external check: LoCoMo (not gated, not part of the CI baseline)",
+		caption,
+		"data: locomo10.json sha256 test-data",
+		"vectors: model BAAI/bge-small-en-v1.5, dim 3, cache sha256 test-cache",
+		"k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH " + runtime.GOARCH,
+		"conversations 2, sessions 5, turns 10 (1 with a caption)",
+		"questions 7: category 5 skipped 1, categories 1 to 4 6, no evidence 1, scored 5; evidence ids repaired 2, dropped 2",
+	}
+	for i, want := range head {
+		if lines[i] != want {
+			t.Errorf("line %d = %q\nwant %q", i+1, lines[i], want)
+		}
+	}
+	if n := strings.Count(out, caption); n != 1 {
+		t.Errorf("caption appears %d times, want once", n)
+	}
+
+	// The four sections after the header lines, found by their first line and then checked in
+	// order: the arm table, the merged-evidence line, the age table, the per-conversation table.
+	// The fixture's merged-evidence counts are 0: none and uniform merge one turn (conv-a's
+	// D3:1), which is not evidence, so a line that printed the merged turns would show 1.
+	const mergedLine = "evidence turns with no memory of their own (merged at write): none 0, uniform 0, type-aware (episodic only) 0, of 8"
+	find := func(name string, match func(string) bool) int {
+		i := slices.IndexFunc(lines, match)
+		if i < 0 || i+3 >= len(lines) {
+			t.Fatalf("no %s:\n%s", name, out)
+		}
+		return i
+	}
+	at := find("arm table", func(l string) bool { return strings.HasPrefix(l, "arm ") && strings.Contains(l, "precision@5") })
+	me := find("merged-evidence line", func(l string) bool { return l == mergedLine })
+	ag := find("age table", func(l string) bool { return strings.HasPrefix(l, "arm ") && strings.Contains(l, "age<=9d") })
+	pc := find("per-conversation table", func(l string) bool { return l == "per conversation" })
+	if at < len(head) || me <= at+3 || ag <= me || pc <= ag+3 {
+		t.Errorf("sections at lines %d (arm table), %d (merged evidence), %d (age table), %d (per conversation); want them in that order after the %d header lines",
+			at+1, me+1, ag+1, pc+1, len(head))
+	}
+
+	// The arm table: columns, then rows none, uniform, type-aware (episodic only), each with
+	// four mean±std cells and the store columns written, merged, pruned and present. The
+	// fixture's known recall@5 of type-aware, 0.667±0.471, is the mean and sample deviation of
+	// conv-a's 1/3 (the mean of its three questions) and conv-b's 1 (of its two).
+	if got, want := strings.Fields(lines[at]), []string{"arm", "precision@5", "recall@5", "ndcg@5", "mrr", "written", "merged", "pruned", "present"}; !slices.Equal(got, want) {
+		t.Errorf("arm table columns %q, want %q", got, want)
+	}
+	meanStd := regexp.MustCompile(`^\d\.\d{3}±\d\.\d{3}$`)
+	for i, row := range []struct {
+		label, recall string
+		store         []string
+	}{
+		{"none", "1.000±0.000", []string{"9", "1", "0", "9"}},
+		{"uniform", "1.000±0.000", []string{"9", "1", "0", "9"}},
+		{"type-aware (episodic only)", "0.667±0.471", []string{"10", "0", "4", "6"}},
+	} {
+		line := lines[at+1+i]
+		cells := strings.Fields(strings.TrimPrefix(line, row.label))
+		if !strings.HasPrefix(line, row.label+" ") || len(cells) != 8 || cells[1] != row.recall || !slices.Equal(cells[4:], row.store) {
+			t.Errorf("arm table row %d = %q, want %s, recall@5 %s, written, merged, pruned and present %q", i+1, line, row.label, row.recall, row.store)
+			continue
+		}
+		for _, c := range cells[:4] {
+			if !meanStd.MatchString(c) {
+				t.Errorf("arm table row %d: cell %q is not mean±std with three decimals", i+1, c)
+			}
+		}
+	}
+
+	// The age table: rows none, uniform, type-aware (episodic only), each cell a six-decimal
+	// figure and the raw pair count. none's age<=9d cell pools both conversations: conv-a's
+	// one pair and conv-b's three, all returned.
+	if got, want := strings.Fields(lines[ag]), []string{"arm", "age<=9d", "9d<age<=63d", "age>63d"}; !slices.Equal(got, want) {
+		t.Errorf("age table columns %q, want %q", got, want)
+	}
+	cell := regexp.MustCompile(`(\d\.\d{6}|n/a) \(\d+ pairs\)`)
+	for i, label := range []string{"none", "uniform", "type-aware (episodic only)"} {
+		line := lines[ag+1+i]
+		if !strings.HasPrefix(line, label+" ") || len(cell.FindAllString(line, -1)) != 3 {
+			t.Errorf("age table row %d = %q, want %s with three figure-and-count cells", i+1, line, label)
+		}
+	}
+	if got := cell.FindString(lines[ag+1]); got != "1.000000 (4 pairs)" {
+		t.Errorf("none's age<=9d cell %q, want 1.000000 (4 pairs)", got)
+	}
+
+	// The per-conversation table names its arms in rows, two conversations by three arms.
+	if pc+7 >= len(lines) {
+		t.Fatalf("per-conversation table too short:\n%s", out)
+	}
+	if got, want := strings.Fields(lines[pc+1]), []string{"conversation", "arm", "turns", "turns<=30d", "turns<=82d", "present", "merged", "recall@5"}; !slices.Equal(got, want) {
+		t.Errorf("per-conversation columns %q, want %q", got, want)
+	}
+	i := 0
+	for _, conv := range []string{"conv-a", "conv-b"} {
+		for _, label := range []string{"none", "uniform", "type-aware (episodic only)"} {
+			row := regexp.MustCompile(`^` + conv + ` +` + regexp.QuoteMeta(label) + ` +\d`)
+			if !row.MatchString(lines[pc+2+i]) {
+				t.Errorf("per-conversation row %d = %q, want %s then %s", i+1, lines[pc+2+i], conv, label)
+			}
+			i++
+		}
+	}
+
+	// Outside the caption, the third arm is never labelled type-aware alone.
+	for i, l := range lines {
+		if i != 1 && strings.Count(l, "type-aware") != strings.Count(l, "type-aware (episodic only)") {
+			t.Errorf("line %d labels the third arm without (episodic only): %q", i+1, l)
+		}
+	}
+	if regexp.MustCompile(`\bms\b`).MatchString(out) {
+		t.Error("report prints a latency")
+	}
+	for _, s := range fixtureStrings {
+		if strings.Contains(out, s) {
+			t.Errorf("report prints fixture text %q", s)
+		}
+	}
+}
+
+func TestRunTwiceSameBytes(t *testing.T) {
+	t.Parallel()
+	a, b := fixtureReport(t), fixtureReport(t)
+	if a == "" {
+		t.Fatal("the report is empty")
+	}
+	if a != b {
+		t.Errorf("two runs printed different reports:\n%s\n----\n%s", a, b)
 	}
 }
