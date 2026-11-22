@@ -1,0 +1,58 @@
+[
+  {
+    "qa": [
+      {"question": "What did Ana and Ben talk about first?", "answer": "the hike", "evidence": ["D1:1; D2:2", "D1:2 D2:1"], "category": 1},
+      {"question": "In which year did Ana hike?", "answer": 2023, "evidence": ["D:2:1", "D2:01"], "category": 2},
+      {"question": "Where did Ben's sister move?", "answer": "Lisbon", "evidence": ["D", "D9:9", "D3:2"], "category": 4},
+      {"question": "Where did Ana's sister move?", "adversarial_answer": "Porto", "evidence": ["D:2:1", "D9:9"], "category": 5},
+      {"question": "Why does Ben like his boots?", "answer": "comfort", "evidence": [], "category": 3}
+    ],
+    "conversation": {
+      "speaker_a": "Ana",
+      "speaker_b": "Ben",
+      "session_1_date_time": "8:00 pm on 3 March, 2023",
+      "session_1": [
+        {"speaker": "Ana", "dia_id": "D1:1", "text": "Hi Ben!"},
+        {"speaker": "Ben", "dia_id": "D1:2", "text": "Hello Ana, how was the hike?"}
+      ],
+      "session_2_date_time": "8:00 am on 3 March, 2023",
+      "session_2": [
+        {"speaker": "Ana", "dia_id": "D2:1", "text": "The trail was muddy but fun."},
+        {"speaker": "Ben", "dia_id": "D2:2", "text": "I bought new boots yesterday."}
+      ],
+      "session_3_date_time": "9:15 am on 20 April, 2023",
+      "session_3": [
+        {"speaker": "Ana", "dia_id": "D3:1", "text": "Hi Ben!"},
+        {"speaker": "Ben", "dia_id": "D3:2", "text": "My sister moved to Lisbon."}
+      ]
+    },
+    "event_summary": {},
+    "observation": {},
+    "session_summary": {},
+    "sample_id": "conv-a"
+  },
+  {
+    "qa": [
+      {"question": "What did Ana share with Ben?", "answer": "a photo of a red kite", "evidence": ["D1:1"], "category": 4},
+      {"question": "Where did Ben fly the kite?", "answer": "at the beach", "evidence": ["D2:1", "D1:2"], "category": 1}
+    ],
+    "conversation": {
+      "speaker_a": "Ana",
+      "speaker_b": "Ben",
+      "session_1_date_time": "10:30 am on 1 June, 2023",
+      "session_1": [
+        {"speaker": "Ana", "dia_id": "D1:1", "text": "Hi Ben!", "img_url": ["https://example.com/kite.jpg"], "blip_caption": "a photo of a red kite", "query": "red kite", "re-download": true},
+        {"speaker": "Ben", "dia_id": "D1:2", "text": "What a bright kite."}
+      ],
+      "session_2_date_time": "4:45 pm on 5 June, 2023",
+      "session_2": [
+        {"speaker": "Ben", "dia_id": "D2:1", "text": "I flew it at the beach."},
+        {"speaker": "Ana", "dia_id": "D2:2", "text": "Next time I will come too."}
+      ]
+    },
+    "event_summary": {},
+    "observation": {},
+    "session_summary": {},
+    "sample_id": "conv-b"
+  }
+]
