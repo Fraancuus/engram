@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"text/tabwriter"
 
@@ -42,6 +43,20 @@ func (e *errWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// goamd64 returns the GOAMD64 level this binary was built with, or "n/a" when the build records
+// none (another architecture). The header prints it because at v3 the compiler fuses the
+// multiply-add of the cosine, so a similarity near a threshold can differ on the same vectors.
+func goamd64() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			if s.Key == "GOAMD64" {
+				return s.Value
+			}
+		}
+	}
+	return "n/a"
+}
+
 // WriteTable prints the external check's report: the header lines, the arm table, the
 // merged-evidence line, the age table and the per-conversation table. It returns the first
 // error the writer gave, so a cut-off report is never mistaken for a whole one.
@@ -52,7 +67,8 @@ func WriteTable(out io.Writer, r *Results) error {
 	p("external check: LoCoMo (not gated, not part of the CI baseline)\n%s\n", caption)
 	p("data: locomo10.json sha256 %s\n", r.Header.DataSHA256)
 	p("vectors: model %s, dim %d, cache sha256 %s\n", r.Header.Model, r.Header.Dim, r.CacheSHA256)
-	p("k %d, rerank none; every turn typed episodic; questions asked after the last session; GOARCH %s\n", K, runtime.GOARCH)
+	p("k %d, rerank none; every turn typed episodic; questions asked after the last session; GOARCH %s, GOAMD64 %s, %s\n",
+		K, runtime.GOARCH, goamd64(), runtime.Version())
 	p("conversations %d, sessions %d, turns %d (%d with a caption)\n", st.Conversations, st.Sessions, st.Turns, st.Captioned)
 	p("questions %d: category 5 skipped %d, categories 1 to 4 %d, no evidence %d, scored %d; evidence ids repaired %d, dropped %d\n",
 		st.Questions, st.Category5, st.Category1To4, st.NoEvidence, st.Scored, st.Repaired, st.Dropped)

@@ -592,7 +592,9 @@ beside it.
 
 ### D9. The report
 
-`func WriteTable(w io.Writer, r *Results)`, text only, no error return (as `eval.WriteTable`).
+`func WriteTable(w io.Writer, r *Results) error`, text only. It returns the first error the
+writer gave, so a cut-off report is never taken for a whole one (a task review asked for this;
+`eval.WriteTable` returns none).
 No JSON output. Numbers are `%.3f`, mean and deviation `%.3f±%.3f`, counts `%d`, except the
 age table: each of its figures is `%.6f`, followed by its raw pair count, as in
 `1.000000 (4 pairs)`, and an empty bucket prints `n/a (0 pairs)`. Six decimals let P2 be judged
@@ -604,7 +606,7 @@ external check: LoCoMo (not gated, not part of the CI baseline)
 With every turn typed episodic, the type-aware arm differs from the uniform arm only by its rate constant (2 days against 14). This table shows what forgetting changes on text this project did not generate. It does not test whether type-aware decay beats uniform decay.
 data: locomo10.json sha256 <64 hex>
 vectors: model BAAI/bge-small-en-v1.5, dim 384, cache sha256 <64 hex>
-k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH <runtime.GOARCH>
+k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH <runtime.GOARCH>, GOAMD64 <level>, <runtime.Version()>
 conversations 10, sessions 272, turns 5882 (1226 with a caption)
 questions 1986: category 5 skipped 446, categories 1 to 4 1540, no evidence 4, scored 1536; evidence ids repaired 2, dropped 3
 
@@ -985,6 +987,23 @@ the two horizons, 9 and 63 days, and P2 and P4 were rewritten as above.
 - **P4.** A turn that merges under none can get its own memory under a decay arm when its
   target was pruned, and can then absorb later writes. So a decay arm can merge more or fewer
   turns than none, which is why only none's sum is predicted.
+- **Dedup makes the retrievable evidence differ by arm.** A miss is counted against each arm's
+  own memories. Under none, a recent evidence turn that merges into an old memory has no
+  memory of its own and is a sure miss. Under a decay arm the old target may already be
+  pruned, so the same turn gets its own memory and can be returned. This can make P2 (c) and
+  (d), the two open clauses, hold for a dedup reason and not because the pool is smaller, and
+  it can break P3 in decay's favour. The merged-evidence line gives the totals per arm; it is
+  not split by age.
+- **The `0.01 × R` term also points against (c).** Under type-aware, evidence a few days old
+  has a lower R than turns of the latest session, by up to about 0.009 in the blend, and a
+  memory an earlier question returned has R 1. So fresher distractors can outrank recent
+  evidence.
+
+The last two were added at the branch review of 2026-11-22, before any run. Franco ruled:
+name the dedup path here and change neither the scoring nor the tables. He also ruled that the
+settings line prints `GOAMD64` and the Go version (D9), because at `GOAMD64=v3` the compiler
+fuses the multiply-add of the cosine and a similarity near 0.90 or 0.85 can differ on the same
+cache.
 
 ### How the outcome is stated
 
@@ -1041,7 +1060,8 @@ the two horizons, 9 and 63 days, and P2 and P4 were rewritten as above.
 - **[Floats are not bit-stable across CPUs.]** The sidecar's vectors can differ in the last
   bits between machines, and so can a cosine near 0.90. On arm64, Go may also fuse the
   multiply-add in `mock.Cosine`, so a cosine near 0.90 or 0.85 can flip there even on the same
-  cache. → A result is reproducible per cache file and per architecture. The report prints the
+  cache. → A result is reproducible per cache file and per build: the architecture, the `GOAMD64` level
+  and the Go version, all three printed in the header. The report prints the
   cache's sha256 and `runtime.GOARCH`, the results file records the `tei` image, and the
   one real run is done on amd64, as the synthetic baseline is. This is also why the run is not
   gated.

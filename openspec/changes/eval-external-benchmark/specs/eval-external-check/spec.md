@@ -326,12 +326,12 @@ equal the number of turns. It MUST also print, per arm, the distinct evidence tu
 `WriteTable` MUST print, in order: the title `external check: LoCoMo (not gated, not part of the CI
 baseline)`; the caption; the data sha256; the cache's model, dimension and sha256; the settings line
 `k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH`
-and `runtime.GOARCH`; the `Stats` counts; the arm table; the merged-evidence line; the age table;
+with `runtime.GOARCH`, the `GOAMD64` level and the Go version; the `Stats` counts; the arm table; the merged-evidence line; the age table;
 the per-conversation table. Every table MUST label the third arm `type-aware (episodic only)`.
 
 #### Scenario: Header lines
 - **WHEN** the report is printed for the fixture
-- **THEN** line 1 is the title, line 5 is the settings line ending in `GOARCH` and the value of `runtime.GOARCH`, and it prints no latency
+- **THEN** line 1 is the title, line 5 is the settings line ending in `GOARCH` and its value, `GOAMD64` and its level, and the Go version, and it prints no latency
 
 #### Scenario: Arm table columns
 - **WHEN** the report is printed
