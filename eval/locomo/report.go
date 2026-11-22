@@ -27,9 +27,26 @@ func meanStd(xs []float64) string {
 	return fmt.Sprintf("%.3f±%.3f", s.Mean, s.Std)
 }
 
+// errWriter keeps the first write error and drops later writes, so WriteTable can report it once.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) Write(b []byte) (int, error) {
+	if e.err != nil {
+		return 0, e.err
+	}
+	n, err := e.w.Write(b)
+	e.err = err
+	return n, err
+}
+
 // WriteTable prints the external check's report: the header lines, the arm table, the
-// merged-evidence line, the age table and the per-conversation table.
-func WriteTable(w io.Writer, r *Results) {
+// merged-evidence line, the age table and the per-conversation table. It returns the first
+// error the writer gave, so a cut-off report is never mistaken for a whole one.
+func WriteTable(out io.Writer, r *Results) error {
+	w := &errWriter{w: out}
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	st := r.Stats
 	p("external check: LoCoMo (not gated, not part of the CI baseline)\n%s\n", caption)
@@ -58,7 +75,7 @@ func WriteTable(w io.Writer, r *Results) {
 			meanStd(prec), meanStd(rec), meanStd(ndcg), meanStd(mrr), written, mergedTurns, written-present, present)
 		merged = append(merged, fmt.Sprintf("%s %d", label(am.name), mergedEvidence))
 	}
-	_ = tw.Flush() // a failing w fails the next write too; WriteTable has no error return
+	_ = tw.Flush() // w keeps the first error; WriteTable returns it
 
 	p("\nevidence turns with no memory of their own (merged at write): %s, of %d\n", strings.Join(merged, ", "), evidenceTurns)
 
@@ -96,4 +113,5 @@ func WriteTable(w io.Writer, r *Results) {
 		}
 	}
 	_ = tw.Flush()
+	return w.err
 }

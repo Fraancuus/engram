@@ -3,6 +3,7 @@ package locomo
 import (
 	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"math"
 	"regexp"
@@ -699,8 +700,35 @@ func fixtureReport(t *testing.T) string {
 		t.Fatal(err)
 	}
 	var b bytes.Buffer
-	WriteTable(&b, r)
+	if err := WriteTable(&b, r); err != nil {
+		t.Fatal(err)
+	}
 	return b.String()
+}
+
+// failAfter is a writer that fails once n bytes have gone through.
+type failAfter struct{ n int }
+
+func (f *failAfter) Write(b []byte) (int, error) {
+	if f.n < len(b) {
+		return 0, errors.New("disk full")
+	}
+	f.n -= len(b)
+	return len(b), nil
+}
+
+func TestWriteTableReturnsWriteError(t *testing.T) {
+	t.Parallel()
+	convs, st := loadFixture(t)
+	r, err := Run(context.Background(), convs, st, cacheOf(fixtureVectors(t, convs)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{0, 300, 1500} { // header, arm table, later tables
+		if err := WriteTable(&failAfter{n: n}, r); err == nil || err.Error() != "disk full" {
+			t.Fatalf("WriteTable with a writer failing after %d bytes returned %v, want disk full", n, err)
+		}
+	}
 }
 
 func TestWriteTable(t *testing.T) {
