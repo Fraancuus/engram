@@ -1131,3 +1131,29 @@ func TestRememberCorrectionNearLiveMemoryIsRecallable(t *testing.T) {
 		t.Errorf("recall = %+v, want the correction %s first", rec.Results, out.MemoryID)
 	}
 }
+
+func TestDoRememberInvalidTypeEchoCapped(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, value, quoted string }{
+		{"long ascii", strings.Repeat("x", maxContentBytes), `"` + strings.Repeat("x", 32) + `"`},
+		{"multi-byte", strings.Repeat("語", 40), `"` + strings.Repeat("語", 32) + `"`},
+		{"short wrong value", "reference", `"reference"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			st := &mock.FakeStore{}
+			emb := &mock.FakeEmbedder{Vec: engram.Vector{1}}
+			in := validRemember()
+			in.Type = tt.value
+			_, err := testHandlers(emb, st).doRemember(context.Background(), in)
+			want := "invalid type " + tt.quoted + ": want episodic, semantic, or procedural"
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %.80v, want %q", err, want)
+			}
+			if len(st.Puts) != 0 || emb.Last != "" {
+				t.Errorf("an invalid type reached the embedder or the store")
+			}
+		})
+	}
+}

@@ -152,7 +152,8 @@ func (t *Tools) doRemember(ctx context.Context, in RememberInput) (out RememberO
 func validateRememberScalars(in RememberInput) (engram.MemoryType, float64, error) {
 	mt := engram.MemoryType(in.Type)
 	if !mt.Valid() {
-		return "", 0, fmt.Errorf("invalid type %q: want episodic, semantic, or procedural", in.Type)
+		// %.32q quotes at most 32 runes: type is checked before any length bound.
+		return "", 0, fmt.Errorf("invalid type %.32q: want episodic, semantic, or procedural", in.Type)
 	}
 	if strings.TrimSpace(in.Content) == "" || len(in.Content) > maxContentBytes {
 		return "", 0, fmt.Errorf("content must be 1..%d bytes and not blank", maxContentBytes)
