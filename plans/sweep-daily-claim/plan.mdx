@@ -1,0 +1,442 @@
+---
+title: "Sweep Daily Claim: one decay sweep a day for the whole store"
+kind: plan
+localOnly: true
+---
+
+### Summary
+
+<Callout id="summary" tone="info">
+
+**The outcome.** A store is swept at most once per 24 hours, however many `engramd` processes use it. A node `(:OpsState {key, last_run_at})` in Neo4j records the last run. `(*neo4j.Store).ClaimRun` takes the day's claim in one atomic statement. `sweep.Run` asks for the claim on every hourly tick and sweeps only when it is granted. A granted run drains a backlog: up to 24 passes of 500 candidates.
+
+**Why.** An agent host starts one `engramd` per session, and each process sweeps one minute after it starts and then every hour. A row becomes prunable only after 30 idle days, so most of those passes find nothing. Franco decided on 2026-11-15 that one sweep a day is enough, with the time of the last sweep kept in Neo4j.
+
+</Callout>
+
+This is not a new milestone. It continues the correction of M4's scheduled sweep (PRD section 9) as post-M6 cleanup, after `sweep-on-start` and `sweep-delete-recheck` (#39). It adds no domain port and no package. The domain package, `mock/`, `mcp/` and the eval do not change. A few decisions are still open: see Open Questions at the bottom.
+
+### What changes for an operator
+
+<Table
+  id="before-after"
+  columns={["", "Today", "After this change"]}
+  rows={[
+    ["One session of 8 hours", "8 passes: one a minute in, then hourly", "1 attempt a minute in, then hourly; a pass only if the claim is granted"],
+    ["Three 2-hour sessions in a day", "6 passes over the same store", "At most 1 granted run for the day; the other attempts are denied"],
+    ["One process up all day", "24 passes", "24 attempts, at most 1 granted run"],
+    ["Cost of a denied attempt", "Not applicable", "One small write; no pass, no stats, no log line"],
+    ["Backlog throughput of one run", "500 rows a pass, up to 24 passes a day", "Up to 24 passes of 500 within the granted run, so the same ceiling as a process up all day"],
+    ["`memory_stats` sweep block", "Per process, in memory", "Unchanged. Usually null in a session, because most sessions are denied"],
+    ["Existing volumes", "Nothing to do", "Apply `schema/001_init.cypher` again by hand, once"],
+  ]}
+  density="compact"
+/>
+
+At most one granted run per 24 hours is a ceiling, not a promise: a run that fails after its claim uses up that day.
+
+### How two processes take turns
+
+<Diagram id="claim-turns" frame="hide" caption="Two engramd processes against one store. Both ask at the same moment; the store grants exactly one. The next day the turn is open again.">
+
+```html
+<div class="diagram-panel" data-rough style="padding:16px">
+  <div class="tl">
+    <div></div>
+    <div class="hd diagram-muted">Day 1, the tick both processes share</div>
+    <div class="hd diagram-muted">Day 1, the next 23 hourly ticks</div>
+    <div class="hd diagram-muted">Day 2, 24 hours after the claim</div>
+    <div class="lane"><span class="diagram-pill">Process A</span></div>
+    <div class="diagram-node ok">Asks ClaimRun(now). Granted. Sweeps, and drains a backlog: up to 24 passes of 500 candidates.</div>
+    <div class="diagram-node">Asks every hour. Denied each time: no pass, no stats, no log.</div>
+    <div class="diagram-node">Asks. Granted if it asks first, then sweeps.</div>
+    <div class="lane"><span class="diagram-pill">Store :OpsState</span></div>
+    <div class="diagram-node">No node, or last_run_at is 24 hours old or more. One statement takes the node's lock and records last_run_at = now.</div>
+    <div class="diagram-node">last_run_at is less than 24 hours old, so every claim is refused.</div>
+    <div class="diagram-node">last_run_at is 24 hours old: the turn is open. The first claim wins and records its now.</div>
+    <div class="lane"><span class="diagram-pill">Process B</span></div>
+    <div class="diagram-node bad">Asks at the same moment. Denied: the lock made it wait, and it then read the new last_run_at. Does nothing.</div>
+    <div class="diagram-node">Asks every hour. Denied each time.</div>
+    <div class="diagram-node">Asks. Granted if it asks first, then sweeps. Otherwise denied.</div>
+  </div>
+</div>
+```
+
+```css
+.tl { display: grid; grid-template-columns: 120px repeat(3, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+.hd { font-size: 12px; text-align: center; align-self: end; }
+.lane { display: flex; align-items: center; }
+.tl .diagram-node { font-size: 12px; line-height: 1.35; padding: 8px; }
+.tl .ok { border-color: var(--wf-ok); }
+.tl .bad { border-color: var(--wf-warn); }
+```
+
+</Diagram>
+
+The claim is taken before the pass, and the tick that asks it reads `now` once from the injected clock. The claim, the candidate cutoff and the stats all use that one `now`. The database clock is never read.
+
+### The data model
+
+<DataModel
+  id="ops-state-model"
+  entities={[
+    {
+      id: "opsstate",
+      name: ":OpsState",
+      fields: [
+        { name: "key", type: "string", pk: true },
+        { name: "last_run_at", type: "datetime" },
+      ],
+    },
+  ]}
+/>
+
+One node per periodic job, keyed by job name. `engramd` has one job, `"sweep"`. A claimed node holds exactly `key` and `last_run_at` (measured: `keys(o)` after a claim is `[last_run_at, key]`). It is not a memory: every statement over memories starts `MATCH (m:Memory ...)`, so `Counts`, `LiveMemories`, `PruneCandidates` and the vector index never see it.
+
+<AnnotatedCode
+  id="schema-constraint"
+  filename="schema/001_init.cypher (appended)"
+  language="cypher"
+  code={"// Operational state beside the memories: one node per periodic job, keyed by job name (the\n// sweep's last run). Not a memory; no query over :Memory reads it.\nCREATE CONSTRAINT ops_state_key IF NOT EXISTS\n  FOR (o:OpsState) REQUIRE o.key IS UNIQUE;\n"}
+  annotations={[
+    {
+      lines: "3-4",
+      label: "The constraint",
+      note: "It makes the first claim of a job exclusive: MERGE under a uniqueness constraint serializes the create. The file stays idempotent; applied twice, both runs exit 0 and the constraint is listed once.",
+    },
+  ]}
+/>
+
+### The claim
+
+Literal code in this plan is a proposal, not a spec. An implementer who shows by probe that a block cannot work returns BLOCKED once, with the evidence, and the orchestrator rules. Every block was dry-run on 2026-12-01 in a scratch copy against the dev stack.
+
+<AnnotatedCode
+  id="claim-cypher"
+  filename="neo4j/store.go (the ClaimRun statement)"
+  language="cypher"
+  code={"MERGE (o:OpsState {key: $key})\nSET o.claim_lock = true\nREMOVE o.claim_lock\nWITH o\nWHERE o.last_run_at IS NULL OR o.last_run_at <= $notBefore\nSET o.last_run_at = $now\nRETURN count(o) AS claimed\n"}
+  annotations={[
+    {
+      lines: "1",
+      label: "First claim",
+      note: "MERGE under the uniqueness constraint creates the node once, however many callers race.",
+    },
+    {
+      lines: "2-3",
+      label: "Dummy write",
+      note: "Neo4j takes a node's write lock at the first write, not at the match. This pair is the same trick as DeleteIfStale: the WHERE below then reads the committed last_run_at. REMOVE leaves no property behind. Without it every concurrent caller reads the old time and is granted.",
+    },
+    {
+      lines: "5",
+      label: "Window check",
+      note: "$notBefore is now minus the window, so a run exactly one window old is claimable.",
+    },
+    {
+      lines: "6-7",
+      label: "Record and answer",
+      note: "A refused caller returns 0 and records nothing. All values are parameters; no input reaches the statement from the MCP boundary.",
+    },
+  ]}
+/>
+
+<AnnotatedCode
+  id="claim-signatures"
+  filename="neo4j/store.go, sweep/sweep.go, cmd/engramd/main.go (signatures and wiring)"
+  language="go"
+  code={"// neo4j: now.UTC() and now.Add(-window).UTC(); the driver refuses a Local zone.\nfunc (s *Store) ClaimRun(ctx context.Context, job string, now time.Time, window time.Duration) (bool, error)\n\n// sweep: defined where it is consumed. A nil Claim is always granted.\ntype Claim func(ctx context.Context, now time.Time) (granted bool, err error)\nfunc (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim)\n\n// cmd/engramd: wired by hand in main().\nsweeper.Run(ctx, sweepFirstDelay, func(ctx context.Context, now time.Time) (bool, error) {\n\treturn store.ClaimRun(ctx, sweepJob, now, sweepWindow)\n})\n"}
+  annotations={[
+    {
+      lines: "1-2",
+      label: "Job key and window",
+      note: "ClaimRun takes the job key so integration tests use throwaway keys and never touch the sweep node. It takes a Duration, not a second time.Time, because two adjacent time arguments swap silently.",
+    },
+    {
+      lines: "4-6",
+      label: "A func type, not an interface",
+      note: "ClaimRun does not have the Claim shape: the key and window belong to the wiring. A one-method interface would need an adapter struct in main. A nil claim keeps every existing Run test meaning what it meant.",
+    },
+    {
+      lines: "8-11",
+      label: "Hand wiring",
+      note: "A closure binds the job key and the window. No Manager, Locker or Service type, no domain port, no mock/ change.",
+    },
+  ]}
+/>
+
+### Measured, not argued
+
+Probes of 2026-12-01 on the dev stack: Neo4j 5.26.27 community, Go driver v5.28.5. Exclusivity rows are 50 rounds per cell, callers released together over two drivers, each with its own `now` 1 ms apart.
+
+<Table
+  id="measured"
+  columns={["Claim", "Result"]}
+  rows={[
+    ["Chosen statement, constraint present, node missing", "Exactly one claim in 50 of 50 rounds, at 20 callers and at 50 callers"],
+    ["Chosen statement, constraint present, run older than the window", "Exactly one claim in 50 of 50 rounds, at 20 and at 50 callers. No deadlock, constraint violation or transient error in any cell, with or without driver retry"],
+    ["Same, without the SET and REMOVE pair (the red state), run older than the window", "Every caller granted in 50 of 50 rounds: all 20, all 50. This is why the pair is there"],
+    ["As a store test: ClaimRun without the pair", "TestStoreClaimRunExclusive, subtest `old run recorded`, fails in 50 of 50 rounds"],
+    ["No constraint, node missing", "The first claim is shared: every caller granted, one node each (20 of 20, 50 of 50). After that, claims are exclusive again, including over two duplicate nodes"],
+    ["Apply the schema over duplicate OpsState nodes", "Fails legibly with `Neo.DatabaseError.Schema.ConstraintCreationFailed`, naming the label and the key. Fix: delete the OpsState nodes, apply again"],
+    ["Window boundary, sequential", "First claim true; one hour later false; window minus 1 ns false; exactly the window true"],
+    ["Clock skew: a run recorded 72 hours ahead of the caller", "Blocks the claim until the caller's now passes it plus the window (+1d false, +3d false, +4d true). Exclusivity is unaffected: it comes from the lock, not the clock"],
+    ["Database clock", "Neo4j's `datetime()` read 22 to 108 ms behind the host across four probes. It is a second clock, not a truer one, so the claim stores the caller's now"],
+    ["Local time zone", "The driver refuses a `time.Time` in `Local`: `Illegal zone identifier: \"Local\"`. `systemClock` returns Local, so ClaimRun passes `.UTC()`. Removing it fails `TestStoreClaimRunWindow/a_now_in_the_local_zone`"],
+    ["Latency", "7 to 26 ms median per call without retry, 15 to 173 ms through ExecuteQuery under this contention. Production has one caller per process per hour"],
+    ["Eval gate", "`go run ./cmd/eval --ci` on a scratch copy with this code equals `main` once the p50 and p95 columns are removed (all three arms, 21 lines). The gate passes on both"],
+  ]}
+  density="compact"
+/>
+
+### Decisions that differ from the 2026-11-15 proposal
+
+The direction is unchanged: one sweep a day, state in Neo4j. Four decisions changed after the probes of 2026-12-01.
+
+<Table
+  id="decisions"
+  columns={["Decision", "Proposal of 2026-11-15", "This plan", "Why"]}
+  rows={[
+    ["Drain a backlog", "Out of scope; the candidate cap is its own change", "A granted run repeats the pass while the last read was a full batch and pruned something, at most 24 passes (`maxPassesPerRun`)", "One pass a day cuts the throughput by the number of passes a day. A backlog of 10 000 would take 20 days, and an inflow above 500 prunable rows a day would never clear. 24 passes is what a process up all day did. Same `now` for every pass, so the candidate set only shrinks"],
+    ["A denied claim", "One debug line", "Nothing is logged", "It is 23 of 24 tries a day for a process that runs all day. engramd logs at Info and has no debug switch, so a debug line would never be seen"],
+    ["The claim port", "A claim function argument (kind left open)", "`sweep.Claim` is a named func type, with a nil claim always granted", "The store method has the wrong shape for a one-method interface: key and window belong to the wiring. A func type takes a closure and needs no adapter struct"],
+    ["Schema re-apply", "A step to confirm", "A documented manual step, with no startup check", "Measured: the binary works without the constraint, and only a simultaneous first claim on a volume is shared, with a harmless outcome since #39. A startup check adds a store method and a failure mode to close that race"],
+  ]}
+  density="compact"
+/>
+
+**What a claim error does to a tick.** A claim error skips the pass, logs one Error record (`sweep claim failed`, with the wrapped cause) and records nothing. The claim is a write to the same Neo4j the pass reads and deletes from, so an error almost always means Neo4j is unreachable and the pass would fail too. Sweeping anyway would turn every failed claim into an unclaimed pass. The cost is one hour: the next tick asks again. `ClaimRun` wraps and returns its error (`claim run %q: %w`) and never logs; `tick` logs once. A panic in the claim is recovered by `tick`'s existing recovery and the next attempt runs.
+
+**A failed run uses up the day.** The claim is taken before the pass. If the pass fails, or the session ends right after the claim, that day's run is lost. A row stays about 3% longer than its grace, and recall already drops rows below the soft threshold of 0.05, so a lost day costs storage, not a recall answer. Writing the timestamp after a successful pass would let two processes both sweep, which is not what was asked.
+
+**The tick stays one hour; the window is 24.** One 24-hour constant for both would put each renewal on the boundary, and a process denied by a few milliseconds would wait another full day.
+
+### Files
+
+<FileTree
+  id="files"
+  title="What changes"
+  entries={[
+    { path: "schema/001_init.cypher", change: "modified", note: "ops_state_key constraint on :OpsState(key)." },
+    { path: "neo4j/store.go", change: "modified", note: "ClaimRun, the statement above." },
+    { path: "neo4j/claim_integration_test.go", change: "added", note: "TestStoreClaimRunWindow and TestStoreClaimRunExclusive, with throwaway claim-test- keys." },
+    { path: "sweep/sweep.go", change: "modified", note: "type Claim; Run and tick take it; pass and maxPassesPerRun for the drain. SweepOnce keeps its signature and result." },
+    { path: "sweep/sweep_test.go", change: "modified", note: "Claim granted, denied, failing, panicking, nil; the drain." },
+    { path: "cmd/engramd/main.go", change: "modified", note: "sweepWindow, sweepJob, the closure over store.ClaimRun, sweep_window in the startup log." },
+    { path: "cmd/engramd/stdio_integration_test.go", change: "modified", note: "The startup log names sweep_window=24h0m0s." },
+    { path: "README.md", change: "modified", note: "Schema re-apply; processes take turns; the sweep block is usually null." },
+    { path: "CLAUDE.md", change: "modified", note: "Repo map and Verification: re-apply the schema after this upgrade." },
+    { path: "docs/demo.md", change: "modified", note: "Same, and why the sweep section is usually empty." },
+    { path: "docs/engram-prd-v1.md", change: "modified", note: "Sweep and memory_stats lines." },
+    { path: "CONTRIBUTING.md", change: "modified", note: "TestStoreClaimRunExclusive joins the tests rerun when the Neo4j image changes." },
+  ]}
+/>
+
+No change to `engram.go`, `mock/`, `mcp/`, `inference/`, `eval/`, `cmd/eval/`, `cmd/eval-locomo/`, `eval/baseline.json` or the dependencies.
+
+### Tasks, in order
+
+Layer order: schema and store, then sweep, then command, docs, review, verify. Every Go task runs under `go test -race`. RED means an assertion fails against the old code, not a compile error; a new function gets a stub that compiles with the wrong behaviour first.
+
+<Table
+  id="tasks"
+  columns={["Task", "What", "Proof"]}
+  rows={[
+    ["1.1", "Append the `ops_state_key` constraint to `schema/001_init.cypher`", "Apply twice from Git Bash: both exit 0, constraint listed once. Record first whether the constraint or any OpsState node already existed"],
+    ["1.2", "`ClaimRun` with `.UTC()`, errors wrapped `claim run %q: %w`", "`TestStoreClaimRunWindow`. RED: a stub returning true fails the T+1h row; then no `.UTC()` fails `a_now_in_the_local_zone`"],
+    ["1.3", "Exclusivity", "`TestStoreClaimRunExclusive`: two drivers, 20 callers, 50 rounds, `node missing` and `old run recorded`. RED: remove the SET and REMOVE lines; `old run recorded` must fail (dry run: 50 of 50)"],
+    ["2.1", "`type Claim`; `Run` and `tick` take it; denied runs nothing and logs nothing; error logs once; nil is granted", "`TestTickClaimGranted`, `TestTickClaimDenied`, `TestTickClaimError`, `TestTickClaimPanicRecovered`, `TestRunAsksClaimEveryAttempt`; `TestRunCancelledDuringFirstDelay` asserts the claim was never asked. RED: claim ignored, five tests fail"],
+    ["2.2", "The drain: `pass` and `maxPassesPerRun = 24`. Dropped if Franco answers no to question 1", "`TestTickDrain`: bound reached (24 passes), short read (1), R exactly 0.02 (1 pass, `LastPruned` 0), later pass fails (2 passes, one Error record). RED: bound at 1"],
+    ["3.1", "`sweepWindow`, `sweepJob`, the closure, `sweep_window` in the startup log", "`TestStdioAllTools` checks `sweep_window=24h0m0s`. A skip naming `tei unavailable` proves nothing: start the stack"],
+    ["4.1", "README, CLAUDE.md, demo.md and the PRD: re-apply the schema; processes take turns; the sweep block is usually null; recovery from `ConstraintCreationFailed`", "`grep` for `once per fresh volume` finds no line without the re-apply note; `grep` for `ops_state_key` and `24 hours` finds the new lines"],
+    ["4.2", "CONTRIBUTING.md: rerun `TestStoreClaimRunExclusive` when the Neo4j image changes, with its break check", "`grep -n TestStoreClaimRunExclusive CONTRIBUTING.md`"],
+    ["5.1", "`architect` agent on design.md before apply (a node label and a port are added)", "Every blocking finding resolved in design.md and plan.md before task 1.1"],
+    ["5.2", "`reviewer` agent, opus, on the Go diff", "The claim branch, error wrapping, one log, the drain's termination, tests against the specs"],
+    ["5.3", "`security-auditor` agent on the new Cypher and the error text", "Parameterized; no MCP input; `claim run %q` quotes a constant key"],
+    ["5.4", "Whole-branch skeptic pass", "Reruns the exclusivity test with `-count=3`, runs two scratch engramd processes against one throwaway key, checks the drain ends against a store that keeps returning a full batch"],
+    ["6.1", "Build, test, lint", "`go build ./...`, `go test -race -coverprofile=cover.out ./...`, `golangci-lint run ./...`, and with `--build-tags integration` on `./neo4j/...` and `./cmd/engramd/...`; `graphify update .`"],
+    ["6.2", "Integration against the real stack", "No SKIP names `unavailable`. Record memory ids and OpsState keys before; delete what the run added by exact id and key; no `claim-test-` key remains"],
+    ["6.3", "Eval gate on the branch and on main", "Both pass; outputs equal without the p50 and p95 columns; `git diff --stat origin/main -- eval/ cmd/eval/ cmd/eval-locomo/` prints nothing"],
+    ["6.4", "A denied session, by hand", "With the sweep job claimed under 24 hours ago, start engramd, wait past one minute, call `memory_stats`; record the null sweep block in verify.md"],
+  ]}
+  density="compact"
+/>
+
+### Test plan
+
+- **Window, at virtual time** (`TestStoreClaimRunWindow`, integration): T true, T+1h false, T+24h-1ns false, T+24h true, with `last_run_at` checked after each. A run recorded at T+72h refuses a claim at T+24h. A `Local` `now` is granted and stored as the same instant. A cancelled context gives false and an error. A claimed node holds exactly `key` and `last_run_at`.
+- **Exclusivity** (`TestStoreClaimRunExclusive`, integration, about 6 s): fails first with `constraint ops_state_key is missing: apply schema/001_init.cypher` when the constraint is absent. Two stores, 20 callers, 50 rounds, exactly one granted, one node, no error, every round.
+- **Sweep unit tests** on `stepClock` and `fixedClock`, under `-race`, with no wall-clock assertion: granted (claim and pass get the clock's `now`), denied (no pass, no stats, nothing logged at Debug), error, panic recovered, one attempt per tick including the hour after a denial, and the drain rows of task 2.2. Existing `Run` and `tick` tests pass a nil claim and stay green.
+- **Specs** `ops-state` and `sweep-schedule` carry the scenarios these tests prove; the one with no automated test is the denied session of task 6.4.
+
+### Verification
+
+Run what CI runs, from the repo root:
+
+```bash
+go build ./...
+go test -race -coverprofile=cover.out ./...
+golangci-lint run ./...
+golangci-lint run --build-tags integration ./neo4j/... ./cmd/engramd/...
+go run ./cmd/eval --ci
+```
+
+Integration, from Git Bash (PowerShell has no `<`), with the stack up and the new schema applied:
+
+```bash
+docker compose up -d --wait
+docker compose exec -T neo4j cypher-shell < schema/001_init.cypher
+go test -race -count=1 -tags integration -p 2 -v $(go list ./... | grep -v '/eval$')
+```
+
+A SKIP that reads `neo4j unavailable` or `tei unavailable` means the run proved nothing. The eval gate must pass on the branch and on `main`, and `eval/baseline.json` is not regenerated.
+
+### Migration for existing volumes
+
+1. After merge, apply the schema again on every existing volume, from Git Bash: `docker compose exec -T neo4j cypher-shell < schema/001_init.cypher`. It is idempotent.
+2. If it fails with `ConstraintCreationFailed` naming `OpsState`, run `MATCH (o:OpsState) DETACH DELETE o` and apply it again. Losing the record costs at most one extra run.
+3. Rollback: revert the commit. The old binary never reads `:OpsState`. To remove the state too: `MATCH (o:OpsState) DETACH DELETE o` and `DROP CONSTRAINT ops_state_key IF EXISTS`.
+
+A host whose clock is far ahead can block other hosts' runs. v1 runs every `engramd` on one machine, so skew is zero; the recovery is deleting the node.
+
+### Risks
+
+<Table
+  id="risks"
+  columns={["Risk", "Mitigation"]}
+  rows={[
+    ["The exclusivity proof is an integration test, and CI does not run integration tests", "CONTRIBUTING.md names `TestStoreClaimRunExclusive` with the other race tests to rerun when the Neo4j image changes, with its break check"],
+    ["A forgotten schema step leaves the first claim on a volume shared", "Measured harmless: the duplicates are claimed together afterwards and one caller wins. The step is in README, CLAUDE.md, demo.md and the PR body"],
+    ["A failed run loses a day", "The row is already invisible to recall below 0.05; the cost is storage"],
+    ["A drained run is long: up to 24 passes of 500 deletes once a day", "Not measured. Each delete is one short statement on one row, recall does not wait for the sweep, and the bound keeps a run within what a process up all day did"],
+    ["Rows above the floor can fill every 500-row read, so nothing is pruned", "Pre-existing and unchanged: `PruneCandidates` has no ORDER BY. Its own change"],
+    ["Most sessions now show a null sweep block", "Documented in README and demo.md; the tool description already says null and 0 say nothing about the store"],
+  ]}
+  density="compact"
+/>
+
+### Out of scope
+
+- Persisting or reporting sweep stats store-wide. `memory_stats` keeps its per-process block and never reads `:OpsState`.
+- A general key-value API for operational state, leases, or releasing a claim.
+- Ordering or paging `PruneCandidates`, and the crowding of its read by rows above the floor.
+- A flag or environment variable for the window, the interval or the pass bound.
+- Any eval, dataset, scoring or baseline change, and anything on the v2 list: per-namespace behaviour, consolidation, web UI, GPU/NPU, LLM extraction.
+
+### What was not established
+
+- **The real daily inflow of prunable rows.** Nobody has measured it for a real store. The drain's case rests on the arithmetic: one pass a day falls behind once the inflow exceeds 500 rows a day, and an agent that writes a few hundred memories a day is near that.
+- **The wall time of a 24-pass run.** Not measured. Each pass is a 500-row read plus one short delete per row; no test asserts wall time.
+- **`TestStdioAllTools`** was not run in the dry run because TEI was down. The startup line was checked by running the scratch binary with stdin closed.
+
+### Open Questions
+
+<QuestionForm
+  id="open-questions"
+  questions={[
+    {
+      id: "drain",
+      title: "Drain a backlog within a granted run, at most 24 passes?",
+      subtitle: "Design D7. Measured: the candidate read has no order and a cap of 500, and the drain leaves the eval unchanged. Argued: the inflow that would outrun one pass a day.",
+      mode: "single",
+      options: [
+        {
+          id: "drain-yes",
+          label: "Yes (recommended)",
+          detail: "A granted run repeats the pass while the last read was a full batch and pruned something, at most 24 passes. Same ceiling as a process up all day.",
+          recommended: true,
+        },
+        {
+          id: "drain-no",
+          label: "No, one pass per granted run",
+          detail: "Task 2.2 and its requirement are dropped, tick calls SweepOnce once, and the cap goes to the PruneCandidates change.",
+        },
+        {
+          id: "drain-other-cap",
+          label: "Another cap",
+          detail: "Name the number of passes in the write-in field.",
+        },
+      ],
+      required: true,
+    },
+    {
+      id: "tick-window",
+      title: "Keep the hourly tick with a 24-hour window?",
+      subtitle: "Design D8. Argued: one 24-hour value for both lets runs drift up to 48 hours apart.",
+      mode: "single",
+      options: [
+        {
+          id: "tick-yes",
+          label: "Yes (recommended)",
+          detail: "Each process tries every hour; the store is swept at most once per 24 hours.",
+          recommended: true,
+        },
+        {
+          id: "tick-other",
+          label: "Another tick or window",
+          detail: "Name the tick and the window in the write-in field.",
+        },
+      ],
+      required: true,
+    },
+    {
+      id: "stats-block",
+      title: "Keep the memory_stats sweep block per process?",
+      subtitle: "Design D9. A store-wide view means persisting sweep stats, which M6 left out for the same reason.",
+      mode: "single",
+      options: [
+        {
+          id: "stats-per-process",
+          label: "Yes (recommended)",
+          detail: "The block stays in memory and never reads :OpsState. It is usually null in a session, and the docs say why.",
+          recommended: true,
+        },
+        {
+          id: "stats-store-wide",
+          label: "Report store-wide (larger change)",
+          detail: "Persist the sweep stats in Neo4j and report them from there. Its own change.",
+        },
+      ],
+      required: true,
+    },
+    {
+      id: "schema-reapply",
+      title: "Schema re-apply by hand, with no startup check?",
+      subtitle: "Design D10. Measured: the binary works without the constraint, and only a simultaneous first claim is shared, harmlessly.",
+      mode: "single",
+      options: [
+        {
+          id: "reapply-manual",
+          label: "Yes (recommended)",
+          detail: "Existing volumes apply schema/001_init.cypher again by hand. It goes in README, CLAUDE.md, demo.md and the PR body.",
+          recommended: true,
+        },
+        {
+          id: "reapply-check",
+          label: "Add a startup check that names the missing constraint",
+          detail: "A SHOW CONSTRAINTS call in main: one more store method and one more startup failure mode, to close a race that is measured harmless.",
+        },
+      ],
+      required: true,
+    },
+    {
+      id: "apply-plan",
+      title: "Apply this plan?",
+      mode: "single",
+      options: [
+        {
+          id: "apply",
+          label: "Apply with my answers above (recommended)",
+          detail: "The answers go into design.md and plan.md, then work starts with the architect review (task 5.1) and task 1.1.",
+          recommended: true,
+        },
+        {
+          id: "revise",
+          label: "Revise first",
+          detail: "No work starts until the comments are resolved.",
+        },
+      ],
+      required: true,
+    },
+  ]}
+  submitLabel="Send answers"
+/>
