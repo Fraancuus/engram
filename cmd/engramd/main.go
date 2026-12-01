@@ -30,7 +30,7 @@ func (systemClock) Now() time.Time { return time.Now() }
 
 var _ engram.Clock = systemClock{}
 
-// Decay sweep configuration (see docs/engram-m4-design.md).
+// Decay sweep configuration (see docs/engram-m4-design.md and the sweep-daily-claim change design).
 const (
 	// first pass: early enough for an ordinary session, late enough that a process which only lists tools does no sweep work
 	sweepFirstDelay = time.Minute
