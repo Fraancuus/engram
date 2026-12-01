@@ -545,6 +545,42 @@ LIMIT $limit`
 	return out, nil
 }
 
+// ClaimRun records now as the last run of job and reports true when no run of job is recorded or
+// the recorded one is at or before now minus window. Otherwise it reports false and records
+// nothing. With the ops_state_key constraint of schema/001_init.cypher in place, exactly one of
+// several callers that claim the same job at once is granted. now comes from the caller's clock;
+// the statement never reads the database clock.
+func (s *Store) ClaimRun(ctx context.Context, job string, now time.Time, window time.Duration) (bool, error) {
+	// The SET and REMOVE take the node's write lock before the WHERE reads last_run_at, as in
+	// DeleteIfStale, and leave no property behind. Without them every concurrent caller reads the
+	// old time and is granted. MERGE under the uniqueness constraint makes the first claim of a
+	// job exclusive as well; without the constraint each concurrent first caller creates a node.
+	const q = `
+MERGE (o:OpsState {key: $key})
+SET o.claim_lock = true
+REMOVE o.claim_lock
+WITH o
+WHERE o.last_run_at IS NULL OR o.last_run_at <= $notBefore
+SET o.last_run_at = $now
+RETURN count(o) AS claimed`
+	// The driver refuses a time in the Local zone, which is what a wall clock returns.
+	res, err := neo4jdriver.ExecuteQuery(ctx, s.driver, q, map[string]any{
+		"key": job, "now": now.UTC(), "notBefore": now.Add(-window).UTC(),
+	}, neo4jdriver.EagerResultTransformer)
+	if err != nil {
+		return false, fmt.Errorf("claim run %q: %w", job, err)
+	}
+	// count(o) always returns one row, so none is a malformed result.
+	if len(res.Records) == 0 {
+		return false, fmt.Errorf("claim run %q: no result row", job)
+	}
+	n, err := recordValue[int64](res.Records[0], "claimed")
+	if err != nil {
+		return false, fmt.Errorf("claim run %q: %w", job, err)
+	}
+	return n > 0, nil
+}
+
 // propagateReinforceCap bounds how many strong-edge neighbors a single reinforce touches,
 // so a hub memory cannot turn one recall into an unbounded write fan-out.
 const propagateReinforceCap = 20
