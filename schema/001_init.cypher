@@ -19,3 +19,8 @@ CREATE VECTOR INDEX memory_embedding IF NOT EXISTS
 // Scalar indexes for the namespace/type filtering that recall will use (M1).
 CREATE INDEX memory_namespace IF NOT EXISTS FOR (m:Memory) ON (m.namespace);
 CREATE INDEX memory_type IF NOT EXISTS FOR (m:Memory) ON (m.type);
+
+// Operational state beside the memories: one node per periodic job, keyed by job name (the
+// sweep's last run). Not a memory; no query over :Memory reads it.
+CREATE CONSTRAINT ops_state_key IF NOT EXISTS
+  FOR (o:OpsState) REQUIRE o.key IS UNIQUE;
