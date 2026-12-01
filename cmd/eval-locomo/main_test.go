@@ -135,6 +135,7 @@ func TestFlags(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"-fetch", "-embed"}, {"-k", "10"}, {"embed"}, {"-embed", "x"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
 			srv, requests := server(t, http.StatusOK, nil)
 			_, p := fixture(t)
 			p.url = srv.URL
@@ -157,6 +158,7 @@ func TestFlags(t *testing.T) {
 		})
 	}
 	t.Run("-h", func(t *testing.T) {
+		t.Parallel()
 		_, p := fixture(t)
 		var out, errb bytes.Buffer
 		if code := run([]string{"-h"}, &out, &errb, p, teiURL, noEmbedder(t)); code != 2 {
@@ -223,6 +225,7 @@ func TestFetchRefusesWrongBytes(t *testing.T) {
 		{"status 404", http.StatusNotFound, nil, "", []string{"404"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			srv, _ := server(t, tc.status, tc.body)
 			_, p := fixture(t)
 			if tc.pinSHA != "" {
@@ -333,6 +336,7 @@ func TestRunRefusesBadData(t *testing.T) {
 		{"edited data file", edited, []string{filepath.Join(edited, "locomo10.json"), p.sha256, "go run ./cmd/eval-locomo -fetch"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var out, errb bytes.Buffer
 			if code := run([]string{"-dir", tc.dir}, &out, &errb, p, teiURL, noEmbedder(t)); code != 1 {
 				t.Errorf("exit %d, want 1", code)

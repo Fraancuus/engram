@@ -164,6 +164,7 @@ func TestRunRefusesMissingVector(t *testing.T) {
 		{"turn", `Ben said, "I bought new boots yesterday."`, []string{"conv-a", "turn D2:2", "go run ./cmd/eval-locomo -embed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := cacheOf(fixtureVectors(t, convs))
 			delete(c.Vectors, key(tc.text))
 			r, err := Run(context.Background(), convs, st, c)
@@ -290,6 +291,7 @@ func TestRunSweepsOnGapDays(t *testing.T) {
 			map[string]bool{engram.DecayNone: false, engram.DecayUniform: false, engram.DecayTypeAware: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			conv := Conversation{
 				ID:        "conv-a",
 				Sessions:  []Session{{N: 1, At: a0, Turns: []Turn{tr("D1:1")}}, {N: 2, At: tc.b, Turns: []Turn{tr("D2:1")}}},
@@ -414,6 +416,7 @@ func TestRunQuestionsBeforeLastSweep(t *testing.T) {
 		{"no question", nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			conv := Conversation{ID: "conv-a", Sessions: sessions, Questions: tc.questions}
 			apart(t, conv, byText, "D1:1|D2:1")
 			a, _, err := replay(context.Background(), conv, engram.TypeAwareDecay{}, byText)

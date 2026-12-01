@@ -90,6 +90,7 @@ func TestLoadRefusesWrongSHA(t *testing.T) {
 		{"one byte over the size", longerPath, longerSHA, fmt.Sprintf("is over %d bytes", size)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			convs, _, err := Load(tc.path, tc.want, size)
 			if err == nil {
 				t.Fatalf("Load accepted %s", tc.path)
@@ -174,6 +175,7 @@ func TestLoadSessionsAndDates(t *testing.T) {
 		{"repeated dia_id", `"session_1": ` + turn + `, "session_1_date_time": "8:00 pm on 3 March, 2023", "session_2": ` + turn + `, "session_2_date_time": "8:00 pm on 4 March, 2023"`, "session_2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			body := `[{"qa": [], "conversation": {` + tc.conversation + `}, "sample_id": "conv-x"}]`
 			path, sha, size := writeData(t, []byte(body))
 			_, _, err := Load(path, sha, size)
@@ -235,6 +237,7 @@ func TestNormaliseEvidence(t *testing.T) {
 		{"empty", nil, nil, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var st Stats
 			got := evidence(tc.entries, turns, &st)
 			if !slices.Equal(got, tc.want) || st.Repaired != tc.repaired || st.Dropped != tc.dropped {
@@ -345,6 +348,7 @@ func TestEmbedOnePerCall(t *testing.T) {
 	vec := func(i int, _ string) engram.Vector { return engram.Vector{float32(i), 1, 0} }
 
 	t.Run("one call per text, in order", func(t *testing.T) {
+		t.Parallel()
 		e := &countingEmbedder{vec: vec}
 		var progress bytes.Buffer
 		c, err := Embed(context.Background(), e, h, texts, &progress)
@@ -368,6 +372,7 @@ func TestEmbedOnePerCall(t *testing.T) {
 	})
 
 	t.Run("a progress line every 500 texts", func(t *testing.T) {
+		t.Parallel()
 		many := make([]string, 1001)
 		for i := range many {
 			many[i] = fmt.Sprintf("t%04d", i)
@@ -383,6 +388,7 @@ func TestEmbedOnePerCall(t *testing.T) {
 	})
 
 	t.Run("wrong width refused by index", func(t *testing.T) {
+		t.Parallel()
 		e := &countingEmbedder{vec: func(i int, text string) engram.Vector {
 			if i == 3 {
 				return engram.Vector{1, 0}
@@ -466,6 +472,7 @@ func TestReadCacheRefusesStale(t *testing.T) {
 		{"dim", Header{DataSHA256: "aaa", Model: "model-x", Dim: 4}, []string{"dim", `"3"`, `"4"`, "-embed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := ReadCache(path, tc.want)
 			if err == nil {
 				t.Fatal("ReadCache accepted a stale header")
@@ -479,6 +486,7 @@ func TestReadCacheRefusesStale(t *testing.T) {
 	}
 
 	t.Run("vector shorter than dim", func(t *testing.T) {
+		t.Parallel()
 		short := filepath.Join(t.TempDir(), "vectors.json")
 		if err := WriteCache(short, &Cache{Header: h, Vectors: map[string]engram.Vector{"k": {1, 2}}}); err != nil {
 			t.Fatal(err)
@@ -489,6 +497,7 @@ func TestReadCacheRefusesStale(t *testing.T) {
 	})
 
 	t.Run("missing file", func(t *testing.T) {
+		t.Parallel()
 		_, err := ReadCache(filepath.Join(t.TempDir(), "vectors.json"), h)
 		if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "go run ./cmd/eval-locomo -embed") {
 			t.Fatalf("ReadCache error = %v, want fs.ErrNotExist naming go run ./cmd/eval-locomo -embed", err)
