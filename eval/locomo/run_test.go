@@ -213,29 +213,36 @@ func TestRunWriteBranches(t *testing.T) {
 	}
 	apart(t, conv, byText, "D1:1|D1:2", "D1:1|D1:3")
 	for name, rp := range replayArms(t, conv, byText) {
-		a := rp.a
-		if len(a.own) != 2 || a.own["D1:1"] == "" || a.own["D1:3"] == "" || a.merged["D1:2"] != a.own["D1:1"] {
-			t.Fatalf("%s: own %v, merged %v; want D1:1 and D1:3 own, D1:2 merged into D1:1", name, a.own, a.merged)
+		checkWriteBranches(t, name, rp, at)
+	}
+}
+
+// checkWriteBranches checks one arm's replay of TestRunWriteBranches' conversation: which
+// turns got a memory of their own, what those memories hold, and what the questions return.
+func checkWriteBranches(t *testing.T, name string, rp replayed, at time.Time) {
+	t.Helper()
+	a := rp.a
+	if len(a.own) != 2 || a.own["D1:1"] == "" || a.own["D1:3"] == "" || a.merged["D1:2"] != a.own["D1:1"] {
+		t.Fatalf("%s: own %v, merged %v; want D1:1 and D1:3 own, D1:2 merged into D1:1", name, a.own, a.merged)
+	}
+	for _, id := range a.own {
+		m, ok := a.store.Snapshot(engram.MemoryID(id))
+		if !ok {
+			t.Fatalf("%s: memory %s missing", name, id)
 		}
-		for _, id := range a.own {
-			m, ok := a.store.Snapshot(engram.MemoryID(id))
-			if !ok {
-				t.Fatalf("%s: memory %s missing", name, id)
-			}
-			if !m.CreatedAt.Equal(at) || !m.LastAccessed.Equal(at) || m.Type != engram.Episodic || m.Namespace != "conv-a" {
-				t.Errorf("%s: memory %s created %v, accessed %v, type %s, namespace %s; want %v, %v, episodic, conv-a",
-					name, id, m.CreatedAt, m.LastAccessed, m.Type, m.Namespace, at, at)
-			}
-			if m.Content == "turn D1:2" {
-				t.Errorf("%s: memory %s holds the merged turn's content", name, id)
-			}
+		if !m.CreatedAt.Equal(at) || !m.LastAccessed.Equal(at) || m.Type != engram.Episodic || m.Namespace != "conv-a" {
+			t.Errorf("%s: memory %s created %v, accessed %v, type %s, namespace %s; want %v, %v, episodic, conv-a",
+				name, id, m.CreatedAt, m.LastAccessed, m.Type, m.Namespace, at, at)
 		}
-		if m, _ := a.store.Snapshot(engram.MemoryID(a.own["D1:1"])); m.Content != "turn D1:1" {
-			t.Errorf("%s: merge target content = %q, want it unchanged", name, m.Content)
+		if m.Content == "turn D1:2" {
+			t.Errorf("%s: memory %s holds the merged turn's content", name, id)
 		}
-		if first(rp.ids[0]) != a.own["D1:1"] || first(rp.ids[1]) != a.own["D1:3"] || first(rp.ids[2]) != a.own["D1:1"] {
-			t.Errorf("%s: first results %v, want D1:1's, D1:3's, then D1:1's memory for the merged text", name, rp.ids)
-		}
+	}
+	if m, _ := a.store.Snapshot(engram.MemoryID(a.own["D1:1"])); m.Content != "turn D1:1" {
+		t.Errorf("%s: merge target content = %q, want it unchanged", name, m.Content)
+	}
+	if first(rp.ids[0]) != a.own["D1:1"] || first(rp.ids[1]) != a.own["D1:3"] || first(rp.ids[2]) != a.own["D1:1"] {
+		t.Errorf("%s: first results %v, want D1:1's, D1:3's, then D1:1's memory for the merged text", name, rp.ids)
 	}
 }
 
@@ -761,6 +768,39 @@ func TestWriteTable(t *testing.T) {
 	if len(lines) < 7 {
 		t.Fatalf("report has %d lines:\n%s", len(lines), out)
 	}
+	headLen := checkReportHead(t, out, lines)
+
+	// The four sections after the header lines, found by their first line and then checked in
+	// order: the arm table, the merged-evidence line, the age table, the per-conversation table.
+	// The fixture's merged-evidence counts are 0: none and uniform merge one turn (conv-a's
+	// D3:1), which is not evidence, so a line that printed the merged turns would show 1.
+	const mergedLine = "evidence turns with no memory of their own (merged at write): none 0, uniform 0, type-aware (episodic only) 0, of 8"
+	find := func(name string, match func(string) bool) int {
+		i := slices.IndexFunc(lines, match)
+		if i < 0 || i+3 >= len(lines) {
+			t.Fatalf("no %s:\n%s", name, out)
+		}
+		return i
+	}
+	at := find("arm table", func(l string) bool { return strings.HasPrefix(l, "arm ") && strings.Contains(l, "precision@5") })
+	me := find("merged-evidence line", func(l string) bool { return l == mergedLine })
+	ag := find("age table", func(l string) bool { return strings.HasPrefix(l, "arm ") && strings.Contains(l, "age<=9d") })
+	pc := find("per-conversation table", func(l string) bool { return l == "per conversation" })
+	if at < headLen || me <= at+3 || ag <= me || pc <= ag+3 {
+		t.Errorf("sections at lines %d (arm table), %d (merged evidence), %d (age table), %d (per conversation); want them in that order after the %d header lines",
+			at+1, me+1, ag+1, pc+1, headLen)
+	}
+
+	checkArmTable(t, lines, at)
+	checkAgeTable(t, lines, ag)
+	checkPerConversationTable(t, out, lines, pc)
+	checkReportLabels(t, out, lines)
+}
+
+// checkReportHead checks the header lines and the caption of the fixture report, and returns
+// the number of header lines.
+func checkReportHead(t *testing.T, out string, lines []string) int {
+	t.Helper()
 	const caption = "With every turn typed episodic, the type-aware arm differs from the uniform arm only by its rate constant (2 days against 14). This table shows what forgetting changes on text this project did not generate. It does not test whether type-aware decay beats uniform decay."
 	head := []string{
 		"external check: LoCoMo (not gated, not part of the CI baseline)",
@@ -779,28 +819,12 @@ func TestWriteTable(t *testing.T) {
 	if n := strings.Count(out, caption); n != 1 {
 		t.Errorf("caption appears %d times, want once", n)
 	}
+	return len(head)
+}
 
-	// The four sections after the header lines, found by their first line and then checked in
-	// order: the arm table, the merged-evidence line, the age table, the per-conversation table.
-	// The fixture's merged-evidence counts are 0: none and uniform merge one turn (conv-a's
-	// D3:1), which is not evidence, so a line that printed the merged turns would show 1.
-	const mergedLine = "evidence turns with no memory of their own (merged at write): none 0, uniform 0, type-aware (episodic only) 0, of 8"
-	find := func(name string, match func(string) bool) int {
-		i := slices.IndexFunc(lines, match)
-		if i < 0 || i+3 >= len(lines) {
-			t.Fatalf("no %s:\n%s", name, out)
-		}
-		return i
-	}
-	at := find("arm table", func(l string) bool { return strings.HasPrefix(l, "arm ") && strings.Contains(l, "precision@5") })
-	me := find("merged-evidence line", func(l string) bool { return l == mergedLine })
-	ag := find("age table", func(l string) bool { return strings.HasPrefix(l, "arm ") && strings.Contains(l, "age<=9d") })
-	pc := find("per-conversation table", func(l string) bool { return l == "per conversation" })
-	if at < len(head) || me <= at+3 || ag <= me || pc <= ag+3 {
-		t.Errorf("sections at lines %d (arm table), %d (merged evidence), %d (age table), %d (per conversation); want them in that order after the %d header lines",
-			at+1, me+1, ag+1, pc+1, len(head))
-	}
-
+// checkArmTable checks the arm table of the fixture report, which starts at lines[at].
+func checkArmTable(t *testing.T, lines []string, at int) {
+	t.Helper()
 	// The arm table: columns, then rows none, uniform, type-aware (episodic only), each with
 	// four mean±std cells and the store columns written, merged, pruned and present. The
 	// fixture's known recall@5 of type-aware, 0.667±0.471, is the mean and sample deviation of
@@ -829,7 +853,11 @@ func TestWriteTable(t *testing.T) {
 			}
 		}
 	}
+}
 
+// checkAgeTable checks the age table of the fixture report, which starts at lines[ag].
+func checkAgeTable(t *testing.T, lines []string, ag int) {
+	t.Helper()
 	// The age table: rows none, uniform, type-aware (episodic only), each cell a six-decimal
 	// figure and the raw pair count. none's age<=9d cell pools both conversations: conv-a's
 	// one pair and conv-b's three, all returned.
@@ -846,7 +874,12 @@ func TestWriteTable(t *testing.T) {
 	if got := cell.FindString(lines[ag+1]); got != "1.000000 (4 pairs)" {
 		t.Errorf("none's age<=9d cell %q, want 1.000000 (4 pairs)", got)
 	}
+}
 
+// checkPerConversationTable checks the per-conversation table of the fixture report, which
+// starts at lines[pc].
+func checkPerConversationTable(t *testing.T, out string, lines []string, pc int) {
+	t.Helper()
 	// The per-conversation table names its arms in rows, two conversations by three arms.
 	if pc+7 >= len(lines) {
 		t.Fatalf("per-conversation table too short:\n%s", out)
@@ -871,7 +904,12 @@ func TestWriteTable(t *testing.T) {
 	if got := strings.Fields(lines[pc+4]); !slices.Equal(got, []string{"conv-a", "type-aware", "(episodic", "only)", "6", "2", "6", "2", "0", "0.333"}) {
 		t.Errorf("conv-a type-aware row = %q, want 6 turns, 2 within 30d, 6 within 82d, 2 present, 0 merged, recall 0.333", lines[pc+4])
 	}
+}
 
+// checkReportLabels checks how the fixture report labels the third arm and that it prints no
+// latency and no fixture text.
+func checkReportLabels(t *testing.T, out string, lines []string) {
+	t.Helper()
 	// Outside the caption, the third arm is never labelled type-aware alone.
 	for i, l := range lines {
 		if i != 1 && strings.Count(l, "type-aware") != strings.Count(l, "type-aware (episodic only)") {

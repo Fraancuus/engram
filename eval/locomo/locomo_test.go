@@ -349,65 +349,83 @@ func TestEmbedOnePerCall(t *testing.T) {
 
 	t.Run("one call per text, in order", func(t *testing.T) {
 		t.Parallel()
-		e := &countingEmbedder{vec: vec}
-		var progress bytes.Buffer
-		c, err := Embed(context.Background(), e, h, texts, &progress)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(e.calls, texts) {
-			t.Errorf("calls = %q, want %q", e.calls, texts)
-		}
-		if c.Header != h || len(c.Vectors) != len(texts) {
-			t.Fatalf("cache header %+v with %d vectors, want %+v with %d", c.Header, len(c.Vectors), h, len(texts))
-		}
-		for i, text := range texts {
-			if got := c.Vectors[textKey(text)]; !slices.Equal(got, vec(i, text)) {
-				t.Errorf("vector of text %d = %v, want %v", i, got, vec(i, text))
-			}
-		}
-		if got := progress.String(); got != "embedded 5 of 5\n" {
-			t.Errorf("progress = %q, want one line after the last text", got)
-		}
+		checkEmbedInOrder(t, h, texts, vec)
 	})
-
 	t.Run("a progress line every 500 texts", func(t *testing.T) {
 		t.Parallel()
-		many := make([]string, 1001)
-		for i := range many {
-			many[i] = fmt.Sprintf("t%04d", i)
-		}
-		var progress bytes.Buffer
-		if _, err := Embed(context.Background(), &countingEmbedder{vec: vec}, h, many, &progress); err != nil {
-			t.Fatal(err)
-		}
-		want := "embedded 500 of 1001\nembedded 1000 of 1001\nembedded 1001 of 1001\n"
-		if got := progress.String(); got != want {
-			t.Errorf("progress = %q, want %q", got, want)
-		}
+		checkEmbedProgress(t, h, vec)
 	})
-
 	t.Run("wrong width refused by index", func(t *testing.T) {
 		t.Parallel()
-		e := &countingEmbedder{vec: func(i int, text string) engram.Vector {
-			if i == 3 {
-				return engram.Vector{1, 0}
-			}
-			return vec(i, text)
-		}}
-		_, err := Embed(context.Background(), e, h, texts, io.Discard)
-		if err == nil {
-			t.Fatal("Embed accepted a 2-dim vector under dim 3")
-		}
-		for _, part := range []string{"text index 3", "2-dim", "want 3"} {
-			if !strings.Contains(err.Error(), part) {
-				t.Errorf("error %q does not name %q", err, part)
-			}
-		}
-		if strings.Contains(err.Error(), "delta") {
-			t.Errorf("error %q quotes the text", err)
-		}
+		checkEmbedWrongWidth(t, h, texts, vec)
 	})
+}
+
+// checkEmbedInOrder checks that Embed makes one call per text, in order, and keys each vector
+// by its text.
+func checkEmbedInOrder(t *testing.T, h Header, texts []string, vec func(int, string) engram.Vector) {
+	t.Helper()
+	e := &countingEmbedder{vec: vec}
+	var progress bytes.Buffer
+	c, err := Embed(context.Background(), e, h, texts, &progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.calls, texts) {
+		t.Errorf("calls = %q, want %q", e.calls, texts)
+	}
+	if c.Header != h || len(c.Vectors) != len(texts) {
+		t.Fatalf("cache header %+v with %d vectors, want %+v with %d", c.Header, len(c.Vectors), h, len(texts))
+	}
+	for i, text := range texts {
+		if got := c.Vectors[textKey(text)]; !slices.Equal(got, vec(i, text)) {
+			t.Errorf("vector of text %d = %v, want %v", i, got, vec(i, text))
+		}
+	}
+	if got := progress.String(); got != "embedded 5 of 5\n" {
+		t.Errorf("progress = %q, want one line after the last text", got)
+	}
+}
+
+// checkEmbedProgress checks that Embed writes a progress line every 500 texts and after the last.
+func checkEmbedProgress(t *testing.T, h Header, vec func(int, string) engram.Vector) {
+	t.Helper()
+	many := make([]string, 1001)
+	for i := range many {
+		many[i] = fmt.Sprintf("t%04d", i)
+	}
+	var progress bytes.Buffer
+	if _, err := Embed(context.Background(), &countingEmbedder{vec: vec}, h, many, &progress); err != nil {
+		t.Fatal(err)
+	}
+	want := "embedded 500 of 1001\nembedded 1000 of 1001\nembedded 1001 of 1001\n"
+	if got := progress.String(); got != want {
+		t.Errorf("progress = %q, want %q", got, want)
+	}
+}
+
+// checkEmbedWrongWidth checks that Embed refuses a vector of the wrong width, naming its index
+// but not its text.
+func checkEmbedWrongWidth(t *testing.T, h Header, texts []string, vec func(int, string) engram.Vector) {
+	t.Helper()
+	e := &countingEmbedder{vec: func(i int, text string) engram.Vector {
+		if i == 3 {
+			return engram.Vector{1, 0}
+		}
+		return vec(i, text)
+	}}
+	_, err := Embed(context.Background(), e, h, texts, io.Discard)
+	if err == nil {
+		t.Fatal("Embed accepted a 2-dim vector under dim 3")
+	}
+	for _, part := range []string{"text index 3", "2-dim", "want 3"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("error %q does not name %q", err, part)
+		}
+	}
+	if strings.Contains(err.Error(), "delta") {
+		t.Errorf("error %q quotes the text", err)
+	}
 }
 
 func TestCacheRoundTrip(t *testing.T) {

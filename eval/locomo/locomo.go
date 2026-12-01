@@ -148,22 +148,9 @@ func Load(path, wantSHA string, size int64) ([]Conversation, Stats, error) {
 // parse turns one sample into a conversation and adds its counts to st.
 func parse(s rawSample, st *Stats) (Conversation, error) {
 	c := Conversation{ID: s.SampleID}
-	turnsByN := map[int]json.RawMessage{}
-	dateByN := map[int]json.RawMessage{}
-	for k, v := range s.Conversation {
-		if m := sessionKey.FindStringSubmatch(k); m != nil {
-			n, err := strconv.Atoi(m[1])
-			if err != nil {
-				return Conversation{}, fmt.Errorf("conversation %s: key %s: %w", c.ID, k, err)
-			}
-			turnsByN[n] = v
-		} else if m := dateKey.FindStringSubmatch(k); m != nil {
-			n, err := strconv.Atoi(m[1])
-			if err != nil {
-				return Conversation{}, fmt.Errorf("conversation %s: key %s: %w", c.ID, k, err)
-			}
-			dateByN[n] = v
-		}
+	turnsByN, dateByN, err := sessionKeys(c.ID, s.Conversation)
+	if err != nil {
+		return Conversation{}, err
 	}
 	for n := range dateByN {
 		if _, ok := turnsByN[n]; !ok {
@@ -179,46 +166,86 @@ func parse(s rawSample, st *Stats) (Conversation, error) {
 		if !ok {
 			return Conversation{}, fmt.Errorf("conversation %s: key session_%d has no session_%d_date_time", c.ID, n, n)
 		}
-		var date string
-		if err := json.Unmarshal(rawDate, &date); err != nil {
-			return Conversation{}, fmt.Errorf("conversation %s: key session_%d_date_time: %w", c.ID, n, err)
-		}
-		at, err := time.Parse(dateLayout, date)
+		sess, err := readSession(c.ID, n, rawDate, turnsByN[n], seen, st)
 		if err != nil {
-			return Conversation{}, fmt.Errorf("conversation %s: key session_%d_date_time: %w", c.ID, n, err)
+			return Conversation{}, err
 		}
-		var raw []rawTurn
-		if err := json.Unmarshal(turnsByN[n], &raw); err != nil {
-			return Conversation{}, fmt.Errorf("conversation %s: key session_%d: %w", c.ID, n, err)
-		}
-		sess := Session{N: n, At: at, Turns: make([]Turn, 0, len(raw))}
-		for _, t := range raw {
-			if seen[t.DiaID] {
-				return Conversation{}, fmt.Errorf("conversation %s: key session_%d: dia_id %s seen twice", c.ID, n, t.DiaID)
-			}
-			seen[t.DiaID] = true
-			content := t.Speaker + " said, \"" + t.Text + "\""
-			if t.BlipCaption != nil {
-				content += " and shared " + *t.BlipCaption
-				st.Captioned++
-			}
-			sess.Turns = append(sess.Turns, Turn{ID: t.DiaID, Content: content})
-		}
-		st.Sessions++
-		st.Turns += len(sess.Turns)
 		c.Sessions = append(c.Sessions, sess)
 	}
 	slices.SortStableFunc(c.Sessions, func(a, b Session) int {
 		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.N, b.N))
 	})
-	for i, q := range s.QA {
+	if err := readQuestions(&c, s.QA, seen, st); err != nil {
+		return Conversation{}, err
+	}
+	return c, nil
+}
+
+// sessionKeys collects the session_<n> and session_<n>_date_time values of a conversation by n.
+func sessionKeys(id string, conv map[string]json.RawMessage) (turnsByN, dateByN map[int]json.RawMessage, err error) {
+	turnsByN = map[int]json.RawMessage{}
+	dateByN = map[int]json.RawMessage{}
+	for k, v := range conv {
+		if m := sessionKey.FindStringSubmatch(k); m != nil {
+			n, err := strconv.Atoi(m[1])
+			if err != nil {
+				return nil, nil, fmt.Errorf("conversation %s: key %s: %w", id, k, err)
+			}
+			turnsByN[n] = v
+		} else if m := dateKey.FindStringSubmatch(k); m != nil {
+			n, err := strconv.Atoi(m[1])
+			if err != nil {
+				return nil, nil, fmt.Errorf("conversation %s: key %s: %w", id, k, err)
+			}
+			dateByN[n] = v
+		}
+	}
+	return turnsByN, dateByN, nil
+}
+
+// readSession reads session n of conversation id: its date, then its turns, refusing a dia_id
+// already in seen. It adds the session's counts to st.
+func readSession(id string, n int, rawDate, rawTurns json.RawMessage, seen map[string]bool, st *Stats) (Session, error) {
+	var date string
+	if err := json.Unmarshal(rawDate, &date); err != nil {
+		return Session{}, fmt.Errorf("conversation %s: key session_%d_date_time: %w", id, n, err)
+	}
+	at, err := time.Parse(dateLayout, date)
+	if err != nil {
+		return Session{}, fmt.Errorf("conversation %s: key session_%d_date_time: %w", id, n, err)
+	}
+	var raw []rawTurn
+	if err := json.Unmarshal(rawTurns, &raw); err != nil {
+		return Session{}, fmt.Errorf("conversation %s: key session_%d: %w", id, n, err)
+	}
+	sess := Session{N: n, At: at, Turns: make([]Turn, 0, len(raw))}
+	for _, t := range raw {
+		if seen[t.DiaID] {
+			return Session{}, fmt.Errorf("conversation %s: key session_%d: dia_id %s seen twice", id, n, t.DiaID)
+		}
+		seen[t.DiaID] = true
+		content := t.Speaker + " said, \"" + t.Text + "\""
+		if t.BlipCaption != nil {
+			content += " and shared " + *t.BlipCaption
+			st.Captioned++
+		}
+		sess.Turns = append(sess.Turns, Turn{ID: t.DiaID, Content: content})
+	}
+	st.Sessions++
+	st.Turns += len(sess.Turns)
+	return sess, nil
+}
+
+// readQuestions appends the scored questions of qa to c and adds their counts to st.
+func readQuestions(c *Conversation, qa []rawQA, seen map[string]bool, st *Stats) error {
+	for i, q := range qa {
 		st.Questions++
 		if q.Category == 5 {
 			st.Category5++ // adversarial: skipped before its evidence is read
 			continue
 		}
 		if q.Category < 1 || q.Category > 4 {
-			return Conversation{}, fmt.Errorf("conversation %s: qa item %d has category %d, want 1 to 5", c.ID, i, q.Category)
+			return fmt.Errorf("conversation %s: qa item %d has category %d, want 1 to 5", c.ID, i, q.Category)
 		}
 		st.Category1To4++
 		ev := evidence(q.Evidence, seen, st)
@@ -229,7 +256,7 @@ func parse(s rawSample, st *Stats) (Conversation, error) {
 		st.Scored++
 		c.Questions = append(c.Questions, Question{Text: q.Question, Category: q.Category, Evidence: ev})
 	}
-	return c, nil
+	return nil
 }
 
 // evidence normalises one question's evidence entries against the conversation's turn ids
