@@ -15,8 +15,8 @@ RED means an assertion fails against the old code, not a compile error.
 
 ## 3. Docs
 
-- [ ] 3.1 `CONTRIBUTING.md`: one sentence after the paragraph on `TestStoreWriterNeverAcknowledgesADeletedRow`. It says that `TestStoreLinkSkipsATargetDeletedMidStatement` is the only guard of `Link`'s rerun, and is rerun with it whenever the Neo4j image changes. Proof: `grep -n "TestStoreLinkSkipsATargetDeletedMidStatement" CONTRIBUTING.md` prints the line.
-- [ ] 3.2 Proof that no doc describes the old messages: `grep -rn -E "invalid type|invalid mode|store unavailable" README.md CONTRIBUTING.md docs/demo.md docs/engram-prd-v1.md` prints nothing that quotes these errors. If it does, update that text in this task.
+- [x] 3.1 `CONTRIBUTING.md`: one sentence after the paragraph on `TestStoreWriterNeverAcknowledgesADeletedRow`. It says that `TestStoreLinkSkipsATargetDeletedMidStatement` is the only guard of `Link`'s rerun, and is rerun with it whenever the Neo4j image changes. Proof: `grep -n "TestStoreLinkSkipsATargetDeletedMidStatement" CONTRIBUTING.md` prints the line. Done (line 83).
+- [x] 3.2 Proof that no doc describes the old messages: `grep -rn -E "invalid type|invalid mode|store unavailable" README.md CONTRIBUTING.md docs/demo.md docs/engram-prd-v1.md` prints nothing that quotes these errors. If it does, update that text in this task. Done: the grep printed nothing.
 
 ## 4. Review
 
