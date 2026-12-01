@@ -22,6 +22,11 @@ type Pruner interface {
 	DeleteIfStale(ctx context.Context, id engram.MemoryID, before time.Time) (deleted bool, err error)
 }
 
+// Claim asks whether this process may sweep at now. Run consumes it; engramd implements it with a
+// closure over (*neo4j.Store).ClaimRun, so processes that share a store take turns. A false result
+// means another process has swept within the window.
+type Claim func(ctx context.Context, now time.Time) (granted bool, err error)
+
 // Sweeper periodically hard-prunes decayed memories. Construct it with New and drive it
 // with Run; SweepOnce is the tested core.
 type Sweeper struct {
@@ -93,17 +98,18 @@ func (s *Sweeper) SweepOnce(ctx context.Context, now time.Time) (pruned int, err
 	return pruned, nil
 }
 
-// Run drives SweepOnce until ctx is cancelled: one pass once firstDelay has elapsed, then one
-// per interval. A firstDelay of zero runs the first pass immediately. Each pass recovers from
-// a panic so one bad sweep cannot take the process down.
-func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration) {
+// Run makes attempts until ctx is cancelled: one once firstDelay has elapsed, then one per
+// interval. A firstDelay of zero makes the first attempt immediately. Each attempt asks claim and
+// sweeps only when it is granted; a nil claim is always granted. Each attempt recovers from a
+// panic so one bad sweep cannot take the process down.
+func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim) {
 	first := time.NewTimer(firstDelay)
 	defer first.Stop()
 	select {
 	case <-ctx.Done():
 		return
 	case <-first.C:
-		s.tick(ctx)
+		s.tick(ctx, claim)
 	}
 	t := time.NewTicker(s.interval)
 	defer t.Stop()
@@ -112,18 +118,29 @@ func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.tick(ctx)
+			s.tick(ctx, claim)
 		}
 	}
 }
 
-func (s *Sweeper) tick(ctx context.Context) {
+// tick is one attempt. It reads now once, so the claim and the pass use the same time.
+func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("sweep: recovered panic", "panic", r)
 		}
 	}()
 	now := s.clock.Now()
+	if claim != nil {
+		granted, err := claim(ctx, now)
+		if err != nil {
+			s.log.Error("sweep claim failed", "err", err)
+			return
+		}
+		if !granted {
+			return // another process swept within the window
+		}
+	}
 	n, err := s.SweepOnce(ctx, now)
 	if err != nil {
 		s.log.Error("sweep failed", "err", err)

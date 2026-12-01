@@ -80,7 +80,7 @@ func run() error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		sweeper.Run(ctx, sweepFirstDelay)
+		sweeper.Run(ctx, sweepFirstDelay, nil)
 	}()
 
 	// Logs go to stderr (slog default); stdout carries the MCP stdio protocol.
