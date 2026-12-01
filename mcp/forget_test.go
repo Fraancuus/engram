@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -87,5 +88,60 @@ func TestDoForgetSoftNotFound(t *testing.T) {
 	_, err := h.doForget(context.Background(), ForgetInput{ID: "missing", Mode: "soft"})
 	if !errors.Is(err, engram.ErrNotFound) {
 		t.Errorf("doForget(soft, missing) = %v, want wrapped ErrNotFound", err)
+	}
+}
+
+func TestDoForgetInvalidModeEchoCapped(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, value, quoted string }{
+		{"long ascii", strings.Repeat("x", maxContentBytes), `"` + strings.Repeat("x", 32) + `"`},
+		{"multi-byte", strings.Repeat("語", 40), `"` + strings.Repeat("語", 32) + `"`},
+		{"short wrong value", "nuke", `"nuke"`},
+		{"invalid bytes", strings.Repeat("\xff", 40), `"` + strings.Repeat(`\xff`, 32) + `"`},
+		{"bidi override", "a\u202eb", `"a\u202eb"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			st := &mock.FakeStore{}
+			_, err := testHandlers(&mock.FakeEmbedder{}, st).doForget(context.Background(), ForgetInput{ID: "id1", Mode: tt.value})
+			want := "invalid mode " + tt.quoted + ": want soft, hard, pin, or supersede"
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %.80v, want %q", err, want)
+			}
+			if len(st.Forgot)+len(st.PinnedIDs)+len(st.Deleted)+len(st.Superseded) != 0 {
+				t.Error("an invalid mode reached the store")
+			}
+		})
+	}
+}
+
+func TestDoForgetNotFoundHidesStoreText(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("i", maxEntityBytes)
+	tests := []struct {
+		name string
+		in   ForgetInput
+		st   *mock.FakeStore
+		want string
+	}{
+		{"pin, store wording dropped", ForgetInput{ID: "missing", Mode: "pin"},
+			&mock.FakeStore{PinErr: fmt.Errorf("pin %q: %w", "missing", engram.ErrNotFound)}, // as the Neo4j store wraps it
+			`forget "missing": memory not found`},
+		{"hard, id at its bound", ForgetInput{ID: long, Mode: "hard"},
+			&mock.FakeStore{DeleteErr: fmt.Errorf("delete %q: %w", long, engram.ErrNotFound)},
+			`forget "` + long + `": memory not found`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := testHandlers(&mock.FakeEmbedder{}, tt.st).doForget(context.Background(), tt.in)
+			if !errors.Is(err, engram.ErrNotFound) {
+				t.Fatalf("err = %v, want it to match engram.ErrNotFound", err)
+			}
+			if err.Error() != tt.want {
+				t.Errorf("err = %q, want %q", err.Error(), tt.want)
+			}
+		})
 	}
 }

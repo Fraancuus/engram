@@ -56,11 +56,13 @@ func (t *Tools) doForget(ctx context.Context, in ForgetInput) (out ForgetOutput,
 	case "supersede":
 		err = t.forget.Supersede(ctx, []engram.MemoryID{id})
 	default:
-		return ForgetOutput{}, fmt.Errorf("invalid mode %q: want soft, hard, pin, or supersede", in.Mode)
+		// %.32q quotes at most 32 runes: mode has no length bound.
+		return ForgetOutput{}, fmt.Errorf("invalid mode %.32q: want soft, hard, pin, or supersede", in.Mode)
 	}
 	if err != nil {
 		if errors.Is(err, engram.ErrNotFound) {
-			return ForgetOutput{}, fmt.Errorf("forget %q: %w", id, err)
+			// Built from the sentinel, so the reply never carries the store's wording.
+			return ForgetOutput{}, fmt.Errorf("forget %q: %w", id, engram.ErrNotFound)
 		}
 		t.log.Error("forget: store op failed", "mode", in.Mode, "err", err)
 		return ForgetOutput{}, errors.New("forget: store unavailable")
