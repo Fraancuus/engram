@@ -63,7 +63,9 @@ engram.ErrNotFound)`, and both stores build that error from the sentinel (`neo4j
   `remember: store unavailable`.
 - **Cons**: it retries the race instead of removing it. Three targets, each deleted during a
   different attempt, still fail. That needs three independent deletes landing inside three
-  consecutive statements.
+  consecutive statements. (Refuted in review: the sweep deletes targets back to back, and three
+  attempts failed 39 of 60 rounds at five targets. The bound became targets plus two; design D1,
+  Open Question 2.)
 - **Why chosen**: smallest change, no deadlock surface, and no new behaviour beyond the documented
   one.
 

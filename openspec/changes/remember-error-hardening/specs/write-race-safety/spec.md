@@ -4,11 +4,20 @@
 On the Neo4j store, `Link` MUST skip a target that is deleted while its statement runs, as it skips
 a target that is absent when the statement starts: it MUST return nil and create the edges to the
 targets that still exist. It MUST return `engram.ErrNotFound` when the source is gone, and any other
-error as before. Its rerun MUST be bounded by the number of link targets plus two, and its query MUST stay parameterized.
+error as before. It MUST run its statement at most the number of link targets plus two times in all,
+and its query MUST stay parameterized.
 
 #### Scenario: Target deleted during the statement, over many rounds
 - **WHEN** `Link` from a fresh source to two targets is released together with a delete of one of them, 100 rounds against `Delete` and 100 against `DeleteIfStale`, with a head start that alternates sides
 - **THEN** every `Link` returns nil, every delete succeeds, no deleted target exists, and each source has exactly one `LINKS` edge, to the target that stayed
+
+#### Scenario: A sweep pass deletes several targets back to back
+- **WHEN** `Link` from a fresh source to five stale targets and one kept target is released together with `DeleteIfStale` called back to back over the five, as the sweep does, 60 rounds
+- **THEN** every `Link` returns nil, every delete succeeds, no deleted target exists, and each source has exactly one `LINKS` edge, to its kept target
+
+#### Scenario: Source deleted during the statement
+- **WHEN** `Link` from a fresh source to one target is released together with a `Delete` of the source, 60 rounds with a head start that alternates sides
+- **THEN** every `Link` returns nil or an error that `errors.Is` matches to `engram.ErrNotFound`, never a raw `EntityNotFound`, and every delete succeeds
 
 #### Scenario: Target absent before the statement
 - **WHEN** `Link` names a target that no memory has

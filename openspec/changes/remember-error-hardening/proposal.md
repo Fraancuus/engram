@@ -39,7 +39,7 @@
 
 ## Impact
 
-- `neo4j/store.go`: `Link` gets a bounded rerun and a small `entityNotFound` classifier. `neo4j/store_test.go` gets a unit test of the classifier. `neo4j/graph_integration_test.go` gets a 100-round race test against `Delete` and `DeleteIfStale`.
+- `neo4j/store.go`: `Link` gets a bounded rerun and a small `entityNotFound` classifier. `neo4j/store_test.go` gets a unit test of the classifier. `neo4j/graph_integration_test.go` gets a 100-round race test against `Delete` and `DeleteIfStale`, and, from the branch review, `TestStoreLinkHealsASweepPass` (the bound) and `TestStoreLinkSourceDeletedMidStatement`.
 - `mcp/remember.go` and `mcp/forget.go`: one format verb each, plus the `forget` not-found wrap. Their tests gain the capped-echo and not-found cases.
 - `CONTRIBUTING.md`: one sentence that names the new race test as the only guard of the rerun.
 - No change to the domain package, `mock/`, `cmd/`, `sweep/`, `inference/`, the schema or dependencies. No file under `eval/` or `cmd/eval/` changes. The eval drives `mock.MemStore`, never calls `forget`, and never sends an invalid type, so no figure can move.

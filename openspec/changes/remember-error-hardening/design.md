@@ -224,7 +224,17 @@ race.
   points to its K. No G exists. The rows come from `staleRows`, two hours old with a one-hour
   cutoff, so a running `engramd` never sweeps them. They are removed by exact id. On today's
   `Link` it fails in about 60 of 100 rounds per the issue's measurement. Step 1 of the plan runs
-  it red first, which also shows the calls overlapped.
+  it red first, which also shows the calls overlapped (measured: 76 and 44 of 100). It deletes one
+  target per round, so it cannot tell a bound of three from targets plus two.
+- `TestStoreLinkHealsASweepPass` (`neo4j/graph_integration_test.go`, integration, added in review):
+  60 rounds of one source, five stale targets and one kept target. `Link` races `DeleteIfStale`
+  called back to back over the five, as the sweep does. Every `Link` returns nil, every delete
+  succeeds, and each source keeps exactly one edge, to its kept target. Red 29 of 60 against a
+  bound of three, 0 of 60 after. It is the guard of the bound.
+- `TestStoreLinkSourceDeletedMidStatement` (`neo4j/graph_integration_test.go`, integration, added
+  in review): 60 rounds of `Link` from a source to one target, raced against `Delete` of the
+  source. Every result is nil or `engram.ErrNotFound`. It logs, and does not assert, whether any
+  round hit the deleted source.
 - `TestDoRememberInvalidTypeEchoCapped` and `TestDoForgetInvalidModeEchoCapped` (`mcp/`, unit):
   a 100 000-byte ASCII value gives exactly 32 runes quoted. 40 × `語` gives 32 runes, unescaped.
   `reference` / `nuke` give the message unchanged.
@@ -245,7 +255,7 @@ race.
   clean. `TestStoreLinkHealsASweepPass` proves it against `DeleteIfStale` called back to back over
   five targets. If it still ended on `EntityNotFound`, the reply is `remember: store unavailable`
   and a retry heals it.
-- [The integration test is the only proof that the rerun heals the race, and CI does not run it]
+- [The integration tests are the only proof that the rerun heals the race, and CI does not run them]
   → `TestEntityNotFound` keeps the classifier in CI. `CONTRIBUTING.md` names the race test next to
   `TestStoreWriterNeverAcknowledgesADeletedRow` to rerun whenever the Neo4j image changes.
 - [A Neo4j upgrade could reclassify `EntityNotFound`, or report it under another code] → The race

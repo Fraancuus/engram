@@ -30,7 +30,7 @@
 ## Review Focus
 
 1. **The rerun must be bounded and must stop on any other error.** A loop that reruns on every error would hide an outage for several round trips, and a loop that reruns on nil would run the statement repeatedly. `TestEntityNotFound` pins the classifier. Review the loop shape against Step 1.5: `break` on `!entityNotFound(err)`, which covers nil.
-2. **A source deleted mid-statement must still be `engram.ErrNotFound`, not the driver error.** The rerun reaches the existing `count(a) = 0` branch. `TestStoreLinkNotFound` covers the plain case; no test races the source, because no caller can (design D3).
+2. **A source deleted mid-statement must still be `engram.ErrNotFound`, not the driver error.** The rerun reaches the existing `count(a) = 0` branch. `TestStoreLinkNotFound` covers the plain case; no test races the source, because no caller can (design D3). (Superseded in review: `TestStoreLinkSourceDeletedMidStatement` now races it; design D9.)
 3. **The race test must be red first.** A green run alone does not show that `Link` and the delete overlapped. Step 1.4 runs it against today's `Link` and reports how many rounds failed. Zero failing rounds there means the test does not reach the race: stop and report.
 4. **Multi-byte input.** `%.32q` counts runes, not bytes. A byte-based cut would split `語`. `TestDoRememberInvalidTypeEchoCapped/multi-byte` and `TestDoForgetInvalidModeEchoCapped/multi-byte` assert the exact 32-rune quote.
 5. **`errors.Is` keeps matching after D5.** Any caller that branches on `engram.ErrNotFound` from `forget` must still see it. `TestDoForgetNotFoundHidesStoreText` asserts it, and `TestDoForgetNotFoundIsLegible` and `TestDoForgetSoftNotFound` stay green.
