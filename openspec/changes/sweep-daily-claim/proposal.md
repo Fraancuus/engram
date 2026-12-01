@@ -17,7 +17,7 @@ Since `sweep-on-start` (merged, archived 2026-11-15), every `engramd` process sw
 **The sweep asks before it sweeps**
 - From: `Run(ctx, firstDelay)` (`sweep/sweep.go:99`) sweeps on every tick.
 - To: `Run(ctx, firstDelay, claim)` asks for the claim on every tick and sweeps only when it is granted. A nil claim sweeps on every tick.
-- Pending Franco (design Open Question 1, recommended yes): a granted tick repeats the pass while the last one read a full batch of 500 and pruned something, at most 24 passes, so one run a day can clear what 24 hourly passes cleared before.
+- Confirmed by Franco on 2026-12-01 (design Open Question 1): a granted tick repeats the pass while the last one read a full batch of 500 and pruned something, at most 24 passes, so one run a day can clear what 24 hourly passes cleared before.
 - `engramd` keeps the one-hour tick as the moment each process tries, and uses a 24-hour window.
 - Impact: at most one granted run per 24 hours for the whole store, not at least one. A run that fails after its claim uses up that day.
 
@@ -25,7 +25,7 @@ Since `sweep-on-start` (merged, archived 2026-11-15), every `engramd` process sw
 - Persisting or reporting sweep stats store-wide. `memory_stats` keeps its per-process block and never reads `:OpsState`.
 - A general key-value API for operational state. There is one method, for one job.
 - Releasing a claim, leases, or any coordination beyond the single claim.
-- Ordering or paging `PruneCandidates`. Its read has no `ORDER BY`, so 500 stale rows above the floor can fill every read and block pruning, today as after this change. That stays its own change. The throughput this change takes away is a different matter; see the drain above.
+- Ordering or paging `PruneCandidates`. Its read has no `ORDER BY`, so 500 stale rows above the floor can fill every read and block pruning, today as after this change. That stays its own change. The drain of a backlog within a granted run is not out of scope: it is in (design D7, confirmed by Franco on 2026-12-01), and only the ordering or paging of the read stays out.
 - A flag or environment variable for the window or the interval.
 - Anything on the v2 list: per-namespace behaviour, consolidation, web UI, GPU/NPU, LLM extraction.
 

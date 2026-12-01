@@ -42,7 +42,7 @@ memory delete, `DeleteIfStale`, is unchanged; what changes is how often and by w
 - Processes that share a store take turns: at most one granted run per 24 hours for the whole store.
 - The turn is decided by one atomic statement in Neo4j, exclusive under concurrency.
 - The sweep keeps its injected clock: the claim, the candidate cutoff and the stats use one `now`.
-- One run a day can do at least the pruning that 24 hourly passes did (pending Open Question 1).
+- One run a day can do at least the pruning that 24 hourly passes did (Open Question 1, answered yes).
 
 **Non-Goals:**
 - Persisting or reporting sweep stats store-wide. `memory_stats` is unchanged.
@@ -214,7 +214,7 @@ its lock, and a row the other pass already deleted is `(false, nil)`, neither co
 (`sweep-schedule`, "A row already deleted is not an error"). But it needs two statements, and it
 does not deliver "one process sweeps", which is what Franco asked for. Rejected.
 
-### D7. A granted run drains a backlog within its claim (pending Open Question 1)
+### D7. A granted run drains a backlog within its claim (Open Question 1, answered yes)
 
 **The cap, measured and argued.** One pass reads at most 500 candidates in label-scan order, with
 no `ORDER BY` (measured plan, Context). Rows above the floor are read, kept, and read again next
@@ -270,7 +270,7 @@ Rejected: raising `sweepBatch` to 12 000. One read would project up to 12 000 x 
 needs no refactor but runs 24 passes on every tick of every existing `Run` test, whose fake returns
 the same candidate forever, and it cannot tell a full read from a short one.
 
-If Franco answers no, `tick` calls `SweepOnce` once as today, `pass` and `maxPassesPerRun` are not
+If Franco had answered no, `tick` calls `SweepOnce` once as today, `pass` and `maxPassesPerRun` are not
 added, and tasks 2.2 and the requirement "A granted attempt drains the backlog" are dropped.
 
 ### D8. `engramd` wiring
@@ -364,17 +364,16 @@ named, not mysterious (**measured** in the dry run).
 
 ## Open Questions
 
-For Franco. Each says which premises are measured and which are argued.
+Closed by Franco on 2026-12-01, all as recommended. Each says which premises are measured and which are argued.
 
-1. **Drain within a granted run, at most 24 passes (D7)?** Recommended: yes, in this change.
+1. **Drain within a granted run, at most 24 passes (D7)?** Answer: yes, in this change.
    Measured: the read has no order and a cap of 500; the drain's code passes its tests and leaves
    the eval unchanged. Argued: the inflow of prunable rows that would outrun one pass a day; nobody
-   has measured it. If no: task 2.2 and its requirement are dropped, and the cap goes to the
-   `PruneCandidates` change.
-2. **Try every hour with a 24-hour window (D8)?** Recommended: yes. Argued: one 24-hour interval for
+   has measured it.
+2. **Try every hour with a 24-hour window (D8)?** Answer: yes. Argued: one 24-hour interval for
    both lets runs drift up to 48 hours apart.
-3. **The sweep block of `memory_stats` stays per process (D9)?** Recommended: yes. A store-wide
+3. **The sweep block of `memory_stats` stays per process (D9)?** Answer: yes. A store-wide
    view means persisting sweep stats, which M6 left out for the same reason.
 4. **Existing volumes get `schema/001_init.cypher` applied again by hand, with no startup check
-   (D10)?** Recommended: yes. Measured: the binary works without it, and only a simultaneous first
+   (D10)?** Answer: yes. Measured: the binary works without it, and only a simultaneous first
    claim is shared, harmlessly.

@@ -187,3 +187,5 @@ there:
 - Key decision 3: the claim has a named type, `sweep.Claim` (design D4).
 - Key decision 6: the constraint closes the first-claim race only; the binary works without it
   (design D10).
+- Note, 2026-12-01: design D5 supersedes Key decision 4 as written above. A denied claim logs nothing, not a debug line.
+- Note, 2026-12-01: design D7 supersedes the out-of-scope view of the drain in Open question 4 and Key decision 7. The drain is in scope, and Franco confirmed it on 2026-12-01 (design Open Question 1).

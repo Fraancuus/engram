@@ -1,5 +1,7 @@
 # Sweep Daily Claim Implementation Plan
 
+> **Numbering:** `tasks.md` 1.1-1.3 = Task 1 here; 2.1 = Task 2 Steps 2.1-2.7; 2.2 = Task 2 Steps 2.8-2.12; 3.1 = Task 3; 4.1-4.2 = Task 4; 5.x and 6.x = Tasks 5 and 6.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task, with superpowers:test-driven-development inside each task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 > **Literal code in this plan is a proposal, not a spec.** An implementer who shows by probe that a block cannot work returns BLOCKED once, with the evidence, and the orchestrator rules (`CLAUDE.md`, Subagent rules). Every block below was dry-run on 2026-12-01 in a scratch copy of `7bb8252` against the dev stack: it compiles, `golangci-lint` reports 0 issues with and without the integration tag, and each red state named here failed as stated. One exception: TEI was down, so `TestStdioAllTools` (Task 3) was not run; the startup line was checked by running the scratch binary with stdin closed.
@@ -560,6 +562,8 @@ Run: `go test -race -count=1 ./sweep/`
 Expected: FAIL in exactly `TestRunAsksClaimEveryAttempt`, `TestTickClaimGranted`, `TestTickClaimPanicRecovered`, `TestTickClaimError` and `TestTickClaimDenied` (dry run). Every existing test passes.
 
 - [ ] **Step 2.5: Ask the claim in `tick`**
+
+> Note, 2026-12-01: the `tick` below is the pre-drain version; Steps 2.8-2.12 replace its `SweepOnce` call with the drain loop.
 
 Replace `Run`'s doc comment and `tick` with:
 
