@@ -27,4 +27,4 @@ Reference, not judged: 86 of 1,428 evidence turns merged under none, as the plan
 
 P2 (b) is contradicted and is stated as it is. No setting was changed.
 
-P2 (c) and (d) say nothing about type-awareness. Overall: decay costs most of the long-range recall on this benchmark (recall@5 0.523 none, 0.262 uniform, 0.094 type-aware). This is a negative result for forgetting on this kind of question, with these constants and no access between the evidence and the question.
+P2 (c) and (d) say nothing about type-awareness. Overall: decay costs most of the long-range recall on this benchmark (for evidence older than 63 days, recall@5 is 0.525235 with no decay, 0.049918 with uniform decay and 0.000000 with type-aware decay; overall it is 0.523, 0.262 and 0.094). This is a negative result for forgetting on this kind of question, with these constants and no access between the evidence and the question.

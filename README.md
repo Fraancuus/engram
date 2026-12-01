@@ -144,22 +144,25 @@ go run ./cmd/eval-locomo -embed
 go run ./cmd/eval-locomo
 ```
 
-Put the same `-dir <dir>` on all three program commands if you use it. `-embed` sent 7,405
-texts, one per call, to the sidecar at `TEI_URL`, and took about 2 min 15 s (read from file
-timestamps of the captured output, so it includes compiling; it was not timed directly). `TEI_URL`
-decides where the texts are sent, so point it only at a sidecar you trust. A run needs no
-sidecar. 16 date keys with no session are skipped and counted.
+Put the same `-dir <dir>` on all three program commands if you use it; `-dir` defaults to
+`engram/locomo` under the user cache directory. `-embed` sent 7,405 texts, one per call, to the
+sidecar at `TEI_URL`, which defaults to `http://localhost:8080`, and took about 2 min 15 s,
+compile included. `TEI_URL` decides where the texts are sent, so point it only at a sidecar you
+trust. A run needs no sidecar; the run itself took 11 s.
 
-The one recorded run, 2026-12-01, amd64, copied from
-`openspec/changes/eval-external-benchmark/results/locomo-run.txt`:
+The one recorded run, 2026-12-01, amd64: an excerpt of
+`openspec/changes/eval-external-benchmark/results/locomo-run.txt`, the program's two caption
+lines and then its tables. The per-conversation table behind the "10 of 10" outcomes is in that
+file. 16 date keys with no session are skipped and counted.
 
 ```
+external check: LoCoMo (not gated, not part of the CI baseline)
+With every turn typed episodic, the type-aware arm differs from the uniform arm only by its rate constant (2 days against 14). This table shows what forgetting changes on text this project did not generate. It does not test whether type-aware decay beats uniform decay.
 data: locomo10.json sha256 79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
 vectors: model BAAI/bge-small-en-v1.5, dim 384, cache sha256 8f6fd8f4093684471d2c83ea2dcfe115a65497a537c2f1138a9b72066ffe6b5c
 k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH amd64, GOAMD64 v1, go1.26.4
 conversations 10, sessions 272, turns 5882 (1226 with a caption); date keys with no session skipped 16
 questions 1986: category 5 skipped 446, categories 1 to 4 1540, no evidence 4, scored 1536; evidence ids repaired 2, dropped 3
-
 
 arm                         precision@5  recall@5     ndcg@5       mrr          written  merged  pruned  present
 none                        0.131±0.012  0.523±0.064  0.431±0.050  0.428±0.047  5563     319     0       5563
@@ -188,11 +191,15 @@ P2 (b) was contradicted and is reported as it is; no setting was changed.
 
 P1, P2 (a) and (b), and P3 follow from the decay constants and the session dates, and P4's sum
 re-counts a planning simulation on nearly the same vectors, so they check that the replay
-behaves as the arithmetic says; only P2 (c) and (d), about recent evidence, are open. Those two
-say nothing about type-awareness.
+behaves as the arithmetic says; P2 (b) did not hold. Only P2 (c) and (d), about recent evidence,
+are open. Those two say nothing about type-awareness. Hypothesis: this run cannot tell whether
+(c) and (d) hold because the decay arms search a smaller pool or because of the dedup path named
+in the design (a recent evidence turn that merges into an old memory under none keeps its own
+memory under a decay arm once the old one is pruned).
 
-**Result.** On this benchmark, decay costs most of the long-range recall: recall@5 is 0.523
-with no decay, 0.262 uniform and 0.094 type-aware. That is a negative result for forgetting on
+**Result.** On this benchmark, decay costs most of the long-range recall: for evidence older
+than 63 days, recall@5 is 0.525235 with no decay, 0.049918 with uniform decay and 0.000000 with
+type-aware decay; overall it is 0.523, 0.262 and 0.094. That is a negative result for forgetting on
 this kind of question, with these constants and no access between the evidence and the question.
 The dedup finding as measured: 86 of 1,428 evidence turns have no memory of their own under
 `none`, merged into another at write.
