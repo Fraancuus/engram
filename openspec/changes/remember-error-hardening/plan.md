@@ -6,7 +6,7 @@
 
 **Goal:** `(*neo4j.Store).Link` skips a target deleted while its statement runs, so `remember` answers with the stored id (#40). `remember` and `forget` quote at most 32 runes of an invalid `type` or `mode`, and `forget`'s not-found reply carries no store text (#41).
 
-**Architecture:** `Link` runs its unchanged statement in a loop of at most `linkAttempts = 3`, and reruns only while the error is `Neo.ClientError.Statement.EntityNotFound`. That error is recognised by `errors.As` to `*neo4jdriver.Neo4jError` in a new unexported `entityNotFound`. The handlers change one format verb each (`%q` to `%.32q`), and `doForget` wraps `engram.ErrNotFound` itself. The domain package, `mock/` and `cmd/` do not change.
+**Architecture:** `Link` runs its unchanged statement in a loop of at most `len(links) + 2` attempts (the number of link targets plus two), and reruns only while the error is `Neo.ClientError.Statement.EntityNotFound`. That error is recognised by `errors.As` to `*neo4jdriver.Neo4jError` in a new unexported `entityNotFound`. The handlers change one format verb each (`%q` to `%.32q`), and `doForget` wraps `engram.ErrNotFound` itself. The domain package, `mock/` and `cmd/` do not change.
 
 **Tech Stack:** Go 1.26, standard library (`errors`, `fmt`, `sync`, `testing`), `github.com/neo4j/neo4j-go-driver/v5` v5.28.5 (already a dependency), Neo4j `5.26-community` from `docker-compose.yml`. No new dependency.
 
@@ -17,7 +17,7 @@
 - Branch `feat/remember-error-hardening`. Confirm it with `git branch --show-current` before the first edit. Stage files by name. Never push, rebase, amend or switch branch.
 - Edit only `neo4j/store.go`, `neo4j/store_test.go`, `neo4j/graph_integration_test.go`, `mcp/remember.go`, `mcp/remember_test.go`, `mcp/forget.go`, `mcp/forget_test.go` and `CONTRIBUTING.md`. If a step seems to need anything else, stop and report. That includes `mock/`, `eval/`, `cmd/`, `schema/`, the root package, `plans/` and `openspec/changes/archive/`.
 - The `Link` statement and its parameters stay exactly as they are (`neo4j/store.go:256-272`). Only the call around it changes.
-- `linkAttempts = 3`, no backoff, no sleep. The code string is exactly `Neo.ClientError.Statement.EntityNotFound`, matched on `Neo4jError.Code` after `errors.As`. No string matching on `err.Error()`.
+- At most `len(links) + 2` attempts, no backoff, no sleep. The code string is exactly `Neo.ClientError.Statement.EntityNotFound`, matched on `Neo4jError.Code` after `errors.As`. No string matching on `err.Error()`.
 - The only message texts that change are the three in design D4 and D5. No other error text changes.
 - RED means an assertion fails against the old code, not a compile error. Where a function is new, a stub step makes the code compile with the old behaviour first.
 - No test asserts wall time. The 30 s per-round context in the race test only stops a hang.
@@ -29,7 +29,7 @@
 
 ## Review Focus
 
-1. **The rerun must be bounded and must stop on any other error.** A loop that reruns on every error would hide an outage for three round trips, and a loop that reruns on nil would run the statement three times. `TestEntityNotFound` pins the classifier. Review the loop shape against Step 1.5: `break` on `!entityNotFound(err)`, which covers nil.
+1. **The rerun must be bounded and must stop on any other error.** A loop that reruns on every error would hide an outage for several round trips, and a loop that reruns on nil would run the statement repeatedly. `TestEntityNotFound` pins the classifier. Review the loop shape against Step 1.5: `break` on `!entityNotFound(err)`, which covers nil.
 2. **A source deleted mid-statement must still be `engram.ErrNotFound`, not the driver error.** The rerun reaches the existing `count(a) = 0` branch. `TestStoreLinkNotFound` covers the plain case; no test races the source, because no caller can (design D3).
 3. **The race test must be red first.** A green run alone does not show that `Link` and the delete overlapped. Step 1.4 runs it against today's `Link` and reports how many rounds failed. Zero failing rounds there means the test does not reach the race: stop and report.
 4. **Multi-byte input.** `%.32q` counts runes, not bytes. A byte-based cut would split `語`. `TestDoRememberInvalidTypeEchoCapped/multi-byte` and `TestDoForgetInvalidModeEchoCapped/multi-byte` assert the exact 32-rune quote.
@@ -46,7 +46,7 @@
 
 **Interfaces:**
 - Consumes: `testStore` (`neo4j/store_integration_test.go:27`), `testDriver` (`neo4j/stats_integration_test.go:282`), `staleRows` (`neo4j/stale_integration_test.go:156`; `n` bare `:Memory` rows aged `at`, removed by exact id in `t.Cleanup`), `rawCount` (`neo4j/mutate_integration_test.go:17`; reads column `c`).
-- Produces: `func entityNotFound(err error) bool` (unexported) and `const linkAttempts = 3` in package `neo4j`. `(*Store).Link` keeps its signature. Task 2 relies on nothing from this task.
+- Produces: `func entityNotFound(err error) bool` (unexported) in package `neo4j`. `(*Store).Link` keeps its signature. Task 2 relies on nothing from this task.
 
 - [ ] **Step 1.1: Write the failing classifier test**
 
@@ -222,9 +222,6 @@ Expected: FAIL. Rounds fail with `Neo.ClientError.Statement.EntityNotFound` in b
 Replace `Link` in `neo4j/store.go` (lines 247-287, its doc comment included) with this block. The statement and the result handling are unchanged:
 
 ```go
-// linkAttempts bounds how often Link runs its statement while targets are deleted under it.
-const linkAttempts = 3
-
 // Link creates weighted [:LINKS] edges from `from` to each target, idempotently (MERGE).
 // A target that does not exist, including one deleted while the statement runs, is silently
 // skipped, and self-links are refused; an empty list is a no-op.
@@ -255,11 +252,18 @@ RETURN count(a) AS c`
 	// one that was already gone. A deleted source reruns into the count(a) = 0 branch below.
 	var res *neo4jdriver.EagerResult
 	var err error
-	for range linkAttempts {
+	// Each EntityNotFound means one matched node, the source or a target, was deleted and
+	// committed, and a deleted node cannot match again. So the loop ends within the source plus
+	// every target, plus one final clean attempt.
+	attempts := len(links) + 2
+	for range attempts {
 		res, err = neo4jdriver.ExecuteQuery(ctx, s.driver, q, params, neo4jdriver.EagerResultTransformer)
 		if !entityNotFound(err) {
 			break
 		}
+	}
+	if entityNotFound(err) {
+		return fmt.Errorf("link %q: gave up after %d attempts: %w", from, attempts, err)
 	}
 	if err != nil {
 		return fmt.Errorf("link %q: %w", from, err)
@@ -505,4 +509,4 @@ Expected: no output. CI runs the eval gate.
 
 After this plan, `/visual-plan` runs on `plan.md` and `design.md` into `plans/remember-error-hardening/` for Franco's review. Every decision from that review goes back into `design.md` and `plan.md` before apply.
 
-Franco's rulings (2026-12-01), recorded in `design.md` Open Questions: (1) approach A, the rerun in `Store.Link`; (2) three attempts, no backoff; (3) the `forget` not-found rewrite (D5, task 2.3) stays in this PR.
+Franco's rulings (2026-12-01), recorded in `design.md` Open Questions: (1) approach A, the rerun in `Store.Link`; (2) three attempts, no backoff (superseded in review: targets plus two, see design Open Question 2); (3) the `forget` not-found rewrite (D5, task 2.3) stays in this PR.

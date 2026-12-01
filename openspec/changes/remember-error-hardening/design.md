@@ -62,9 +62,9 @@ never calls `forget`, and never sends an invalid `type` (checked with a grep of 
 
 ## Decisions
 
-### D1. `Link` reruns its statement on `EntityNotFound`, at most 3 attempts
+### D1. `Link` reruns its statement on `EntityNotFound`, at most targets plus two attempts
 
-`(*Store).Link` runs the unchanged statement in a loop of at most `linkAttempts = 3`. It stops at
+`(*Store).Link` runs the unchanged statement in a loop of at most `len(links) + 2` attempts. It stops at
 the first attempt whose error is not `EntityNotFound`. Then it handles that result exactly as
 today: a driver error wrapped as `link %q: %w`, no row or `count(a) = 0` as `engram.ErrNotFound`,
 otherwise nil.
@@ -91,8 +91,11 @@ Why it works:
 
 No backoff. The delete has committed by the time the error arrives, so waiting buys nothing.
 
-Three attempts: one delete needs two. The third covers a second target deleted during the rerun.
-After three, the error is returned and the handler reports `remember: store unavailable`, as for
+The bound is the number of link targets plus two. Each `EntityNotFound` means one matched node, the
+source or a target, was deleted and committed, and a deleted node cannot match again. So the loop
+ends within the source, every target, and one final clean attempt. The sweep deletes several targets
+back to back, and a fixed bound of three did not cover that (see Open Question 2).
+If the loop still ends on `EntityNotFound`, the error is returned, wrapped with the attempt count, and the handler reports `remember: store unavailable`, as for
 any store failure. A cancelled context stops the loop, because its error is not `EntityNotFound`.
 
 ### D2. The error is classified once, by type and code
@@ -191,7 +194,7 @@ namespace, or one that is superseded or pinned. The branches treat all of them a
 | All targets exist throughout | nil | stored, linked to all | gains one `LINKS` edge from N |
 | A target absent when the statement starts | nil | stored, linked to the rest | absent one: nothing; others: edge |
 | A target deleted during attempt 1 (sweep or hard `forget`) | nil on attempt 2 | stored, linked to the rest | deleted one: gone, no edge, deleted by the other transaction; others: edge |
-| Targets deleted during attempts 1, 2 and 3 | `link "N": ...EntityNotFound...` | stored, retrievable, no `LINKS` edges; reply `remember: store unavailable`; `supersedes` not applied | none gains an edge. A retry of the same call dedups onto N (score 1.0) and applies `supersedes` |
+| Every attempt, up to targets plus two, ends in `EntityNotFound` (cannot happen: each one removes a matched node) | `link "N": gave up after K attempts: ...EntityNotFound...` | stored, retrievable, no `LINKS` edges; reply `remember: store unavailable`; `supersedes` not applied | none gains an edge. A retry of the same call dedups onto N (score 1.0) and applies `supersedes` |
 | Source N deleted mid-statement | `engram.ErrNotFound` on the rerun | gone, deleted by the other transaction; reply `remember: store unavailable` | none gains an edge. Unreachable in practice (D3) |
 | Any other error (outage, cancelled context) | the error, no rerun | stored without edges; reply `remember: store unavailable` | none gains an edge |
 
@@ -237,9 +240,11 @@ race.
 
 ## Risks / Trade-offs
 
-- [Three targets each deleted during a different attempt still fail] → Bounded and rare. It needs
-  three independent deletes, each landing inside one of three consecutive statements a few
-  milliseconds long. The reply is today's `remember: store unavailable`, and a retry heals it.
+- [`Link` cannot heal a pass that deletes more targets than it has attempts] → The bound is the
+  number of targets plus two, so each failed attempt consumes one deleted node and the loop ends
+  clean. `TestStoreLinkHealsASweepPass` proves it against `DeleteIfStale` called back to back over
+  five targets. If it still ended on `EntityNotFound`, the reply is `remember: store unavailable`
+  and a retry heals it.
 - [The integration test is the only proof that the rerun heals the race, and CI does not run it]
   → `TestEntityNotFound` keeps the classifier in CI. `CONTRIBUTING.md` names the race test next to
   `TestStoreWriterNeverAcknowledgesADeletedRow` to rerun whenever the Neo4j image changes.
@@ -265,5 +270,10 @@ Closed by Franco on 2026-12-01.
    removes the race but adds a lock order across up to 69 nodes, which can deadlock. C,
    best-effort links in the handler, silently loses explicit links during a real outage.
 2. **`linkAttempts = 3`, no backoff?** Answer: three attempts, no backoff (D1).
+   Franco answered 'three attempts, no backoff' on 2026-12-01. The branch review of the same day
+   refuted the claim that answer rested on: a probe raced `Link` against `DeleteIfStale` called back
+   to back over the link targets, as the sweep does, and `Link` still failed in 39 of 60 rounds at 5
+   targets. The bound was changed to the number of targets plus two, still with no backoff, which the
+   same probe showed at 0 of 60. This departs from the letter of his answer and is reported to him.
 3. **Keep D5, the `forget` not-found rewrite, in this PR?** Answer: yes, it stays in this PR
    (task 2.3 and the second requirement of `tool-error-text`).

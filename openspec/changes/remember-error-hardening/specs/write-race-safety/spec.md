@@ -4,7 +4,7 @@
 On the Neo4j store, `Link` MUST skip a target that is deleted while its statement runs, as it skips
 a target that is absent when the statement starts: it MUST return nil and create the edges to the
 targets that still exist. It MUST return `engram.ErrNotFound` when the source is gone, and any other
-error as before. Its rerun MUST be bounded and its query MUST stay parameterized.
+error as before. Its rerun MUST be bounded by the number of link targets plus two, and its query MUST stay parameterized.
 
 #### Scenario: Target deleted during the statement, over many rounds
 - **WHEN** `Link` from a fresh source to two targets is released together with a delete of one of them, 100 rounds against `Delete` and 100 against `DeleteIfStale`, with a head start that alternates sides

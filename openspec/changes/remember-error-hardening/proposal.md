@@ -8,7 +8,7 @@
 
 **`Link` skips a target deleted during its statement**
 - From: a target deleted while the `Link` statement runs fails it with `Neo.ClientError.Statement.EntityNotFound`, which the driver does not retry, and `remember` answers `remember: store unavailable`.
-- To: `(*neo4j.Store).Link` reruns the statement on that error, at most 3 attempts in total. On the rerun the deleted target no longer matches and is skipped, as the doc comment already promises. A source that is gone still returns `engram.ErrNotFound`, and any other error is returned as before.
+- To: `(*neo4j.Store).Link` reruns the statement on that error, at most the number of link targets plus two attempts in total. On the rerun the deleted target no longer matches and is skipped, as the doc comment already promises. A source that is gone still returns `engram.ErrNotFound`, and any other error is returned as before.
 - Reason: the store promises that a target that does not exist is silently skipped. The handler is right to treat a `Link` error as an outage.
 - Impact: non-breaking. `remember` answers with the new id where it used to answer with a false error. No MCP field, tool or description changes.
 

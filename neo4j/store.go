@@ -245,12 +245,10 @@ RETURN count(m) AS c`
 	return nil
 }
 
-// linkAttempts bounds how often Link runs its statement while targets are deleted under it.
-const linkAttempts = 3
-
 // Link creates weighted [:LINKS] edges from `from` to each target, idempotently (MERGE).
 // A target that does not exist, including one deleted while the statement runs, is silently
-// skipped, and self-links are refused; an empty list is a no-op.
+// skipped, and self-links are refused; an empty list is a no-op. A deleted source returns
+// engram.ErrNotFound. The statement reruns on EntityNotFound, at most len(links)+2 times.
 func (s *Store) Link(ctx context.Context, from engram.MemoryID, links []engram.Link) error {
 	if len(links) == 0 {
 		return nil
@@ -278,11 +276,18 @@ RETURN count(a) AS c`
 	// one that was already gone. A deleted source reruns into the count(a) = 0 branch below.
 	var res *neo4jdriver.EagerResult
 	var err error
-	for range linkAttempts {
+	// Each EntityNotFound means one matched node, the source or a target, was deleted and
+	// committed, and a deleted node cannot match again. So the loop ends within the source plus
+	// every target, plus one final clean attempt.
+	attempts := len(links) + 2
+	for range attempts {
 		res, err = neo4jdriver.ExecuteQuery(ctx, s.driver, q, params, neo4jdriver.EagerResultTransformer)
 		if !entityNotFound(err) {
 			break
 		}
+	}
+	if entityNotFound(err) {
+		return fmt.Errorf("link %q: gave up after %d attempts: %w", from, attempts, err)
 	}
 	if err != nil {
 		return fmt.Errorf("link %q: %w", from, err)
