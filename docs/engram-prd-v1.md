@@ -232,7 +232,7 @@ Tools are registered with the official SDK's generic `mcpsdk.AddTool`, which der
 1. **DR-1** — proceed with Neo4j through M2, fall back to Postgres only if the graph proves decorative? (Default: Neo4j; entity bridges make it load-bearing.)
 2. **Sidecar choice** — TEI vs. llama.cpp server vs. `onnxruntime_go` (CGo). Default: TEI for clean HTTP + reranker support; revisit if you want zero extra processes.
 3. **Embedding model** — BGE-small (384-dim, fast) default; record dim in schema so it's swappable.
-4. **Eval dataset** — synthetic (full control of decay ground truth) for v1, public benchmark as v1.1 external validation.
+4. **Eval dataset** — synthetic (full control of decay ground truth) for v1, public benchmark as v1.1 external validation. The external check on LoCoMo is `cmd/eval-locomo` (README, External check: LoCoMo); it does not validate type-aware decay.
 5. **Stretch (flagged, non-blocking):** thin LLM extraction so `remember` can take a raw turn and decide what's worth keeping + which type/namespace. Behind a feature flag.
 
 ---

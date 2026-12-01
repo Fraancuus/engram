@@ -57,3 +57,9 @@ plans/*/preview.html
 /.superpowers/
 # Playwright MCP browser snapshots
 /.playwright-mcp/
+
+# LoCoMo external check (cmd/eval-locomo): the data file, its vector cache and their
+# temporary files, wherever -dir points. The data is CC BY-NC 4.0 and is never committed.
+locomo10.json
+vectors.json
+eval-locomo-*.tmp

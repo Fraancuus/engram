@@ -129,6 +129,90 @@ on this dataset, because its content is generator ids, not text.
 **Thresholds.** On the normalised index scale, dedup is 0.95 (raw cosine 0.90) and
 auto-link and propagation are 0.925 (raw cosine 0.85).
 
+### External check: LoCoMo (not gated)
+
+An external check on text this project did not generate: the LoCoMo conversations, replayed
+through the same decay arms. It is not part of `go run ./cmd/eval --ci`, has no baseline and
+gates nothing. Every turn is typed episodic, so the type-aware arm differs from the uniform
+arm only by its rate constant (2 days against 14). It does not test whether type-aware decay
+beats uniform decay.
+
+```
+go run ./cmd/eval-locomo -fetch
+docker compose up -d --wait tei
+go run ./cmd/eval-locomo -embed
+go run ./cmd/eval-locomo
+```
+
+Put the same `-dir <dir>` on all three program commands if you use it; `-dir` defaults to
+`engram/locomo` under the user cache directory. `-embed` sent 7,405 texts, one per call, to the
+sidecar at `TEI_URL`, which defaults to `http://localhost:8080`, and took about 2 min 15 s,
+compile included. `TEI_URL` decides where the texts are sent, so point it only at a sidecar you
+trust. A run needs no sidecar; the run itself took 11 s.
+
+The one recorded run, 2026-12-01, amd64: an excerpt of
+`openspec/changes/archive/2026-12-01-eval-external-benchmark/results/locomo-run.txt`, the program's two caption
+lines and then its tables. The per-conversation table behind the "10 of 10" outcomes is in that
+file. 16 date keys with no session are skipped and counted.
+
+```
+external check: LoCoMo (not gated, not part of the CI baseline)
+With every turn typed episodic, the type-aware arm differs from the uniform arm only by its rate constant (2 days against 14). This table shows what forgetting changes on text this project did not generate. It does not test whether type-aware decay beats uniform decay.
+data: locomo10.json sha256 79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
+vectors: model BAAI/bge-small-en-v1.5, dim 384, cache sha256 8f6fd8f4093684471d2c83ea2dcfe115a65497a537c2f1138a9b72066ffe6b5c
+k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH amd64, GOAMD64 v1, go1.26.4
+conversations 10, sessions 272, turns 5882 (1226 with a caption); date keys with no session skipped 16
+questions 1986: category 5 skipped 446, categories 1 to 4 1540, no evidence 4, scored 1536; evidence ids repaired 2, dropped 3
+
+arm                         precision@5  recall@5     ndcg@5       mrr          written  merged  pruned  present
+none                        0.131±0.012  0.523±0.064  0.431±0.050  0.428±0.047  5563     319     0       5563
+uniform                     0.068±0.013  0.262±0.045  0.222±0.035  0.232±0.036  5617     265     2947    2670
+type-aware (episodic only)  0.024±0.010  0.094±0.041  0.079±0.033  0.082±0.033  5712     170     4419    1293
+
+evidence turns with no memory of their own (merged at write): none 86, uniform 71, type-aware (episodic only) 45, of 1428
+
+recall@5 of evidence by age when asked (pooled; each pair weighs 1/n, n the evidence turns of its question)
+arm                         age<=9d               9d<age<=63d           age>63d
+none                        0.431044 (238 pairs)  0.554963 (619 pairs)  0.525235 (1503 pairs)
+uniform                     0.569428 (238 pairs)  0.614043 (619 pairs)  0.049918 (1503 pairs)
+type-aware (episodic only)  0.703304 (238 pairs)  0.066413 (619 pairs)  0.000000 (1503 pairs)
+```
+
+Questions are asked after the last session, so the age is the time since the evidence turn.
+
+**Predictions, as fixed before the run.** P1 held, in 10 of 10 conversations (`present(none)`
+equals `written(none)`, and `present(type-aware) < present(uniform) < present(none)`). P2 (a)
+held: at age over 63 days, uniform 0.049918 and type-aware 0.000000, both at most 0.05. P2 (b)
+not held: for 9 to 63 days, type-aware is 0.066413, above 0.05. P2 (c) held: at age up to 9
+days, type-aware 0.703304 is at least none 0.431044. P2 (d) held: for 9 to 63 days, uniform
+0.614043 is at least none 0.554963. P3 held, in 10 of 10 conversations: recall@5 means 0.523
+(none), 0.262 (uniform), 0.094 (type-aware). P4 held: `merged(none)` is 319, within 287 to 351.
+P2 (b) was contradicted and is reported as it is; no setting was changed.
+
+P1, P2 (a) and (b), and P3 follow from the decay constants and the session dates, and P4's sum
+re-counts a planning simulation on nearly the same vectors, so they check that the replay
+behaves as the arithmetic says; P2 (b) did not hold. Only P2 (c) and (d), about recent evidence,
+are open. Those two say nothing about type-awareness. Hypothesis: this run cannot tell whether
+(c) and (d) hold because the decay arms search a smaller pool or because of the dedup path named
+in the design (a recent evidence turn that merges into an old memory under none keeps its own
+memory under a decay arm once the old one is pruned).
+
+**Result.** On this benchmark, decay costs most of the long-range recall: for evidence older
+than 63 days, recall@5 is 0.525235 with no decay, 0.049918 with uniform decay and 0.000000 with
+type-aware decay; overall it is 0.523, 0.262 and 0.094. That is a negative result for forgetting on
+this kind of question, with these constants and no access between the evidence and the question.
+The dedup finding as measured: 86 of 1,428 evidence turns have no memory of their own under
+`none`, merged into another at write.
+
+**What it does not test:** type-aware against uniform, reinforcement, supersession, bridges,
+answer accuracy. Its figures cannot be compared with the paper's recall, which includes
+category 5, uses another retriever and is scored on the assembled context.
+
+**Attribution.** Data: Maharana, Lee, Tulyakov, Bansal, Barbieri and Fang, "Evaluating Very
+Long-Term Conversational Memory of LLM Agents" (arXiv 2402.17753),
+<https://github.com/snap-research/locomo>, licensed
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). The data is not included here.
+
 ## Demo
 
 [docs/demo.md](docs/demo.md) gives the commands and the three agent prompts to record a Claude

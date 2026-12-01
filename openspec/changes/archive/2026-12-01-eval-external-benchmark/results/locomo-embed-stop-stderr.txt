@@ -1,0 +1,6 @@
+# added by hand, not program output:
+# 2026-11-22, step: go run ./cmd/eval-locomo -embed (plan Task 10 Step 3), exit 1 after about 1 s
+# stopped in Load, before the self-check; nothing was embedded, no arm ran, no score exists
+# the verbatim stderr follows
+parse C:\Users\gianf\AppData\Local\engram\locomo\locomo10.json: conversation conv-26: key session_20_date_time has no session_20
+exit status 1

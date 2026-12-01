@@ -1,0 +1,57 @@
+# added by hand, not program output:
+# GOARCH amd64
+# tei image ["ghcr.io/huggingface/text-embeddings-inference@sha256:66db77d7856c9319bbfaf2c5b80a6d0e0ac9ff128ade09eaca1d9c20213617a4"] sha256:66db77d7856c9319bbfaf2c5b80a6d0e0ac9ff128ade09eaca1d9c20213617a4
+# the verbatim output of go run ./cmd/eval-locomo follows
+external check: LoCoMo (not gated, not part of the CI baseline)
+With every turn typed episodic, the type-aware arm differs from the uniform arm only by its rate constant (2 days against 14). This table shows what forgetting changes on text this project did not generate. It does not test whether type-aware decay beats uniform decay.
+data: locomo10.json sha256 79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4
+vectors: model BAAI/bge-small-en-v1.5, dim 384, cache sha256 8f6fd8f4093684471d2c83ea2dcfe115a65497a537c2f1138a9b72066ffe6b5c
+k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH amd64, GOAMD64 v1, go1.26.4
+conversations 10, sessions 272, turns 5882 (1226 with a caption); date keys with no session skipped 16
+questions 1986: category 5 skipped 446, categories 1 to 4 1540, no evidence 4, scored 1536; evidence ids repaired 2, dropped 3
+
+arm                         precision@5  recall@5     ndcg@5       mrr          written  merged  pruned  present
+none                        0.131±0.012  0.523±0.064  0.431±0.050  0.428±0.047  5563     319     0       5563
+uniform                     0.068±0.013  0.262±0.045  0.222±0.035  0.232±0.036  5617     265     2947    2670
+type-aware (episodic only)  0.024±0.010  0.094±0.041  0.079±0.033  0.082±0.033  5712     170     4419    1293
+
+evidence turns with no memory of their own (merged at write): none 86, uniform 71, type-aware (episodic only) 45, of 1428
+
+recall@5 of evidence by age when asked (pooled; each pair weighs 1/n, n the evidence turns of its question)
+arm                         age<=9d               9d<age<=63d           age>63d
+none                        0.431044 (238 pairs)  0.554963 (619 pairs)  0.525235 (1503 pairs)
+uniform                     0.569428 (238 pairs)  0.614043 (619 pairs)  0.049918 (1503 pairs)
+type-aware (episodic only)  0.703304 (238 pairs)  0.066413 (619 pairs)  0.000000 (1503 pairs)
+
+per conversation
+conversation  arm                         turns  turns<=30d  turns<=82d  present  merged  recall@5
+conv-26       none                        419    65          204         383      36      0.558
+conv-26       uniform                     419    65          204         203      34      0.322
+conv-26       type-aware (episodic only)  419    65          204         64       25      0.140
+conv-30       none                        369    57          179         345      24      0.499
+conv-30       uniform                     369    57          179         177      21      0.231
+conv-30       type-aware (episodic only)  369    57          179         54       12      0.049
+conv-41       none                        663    153         317         642      21      0.621
+conv-41       uniform                     663    153         317         311      17      0.307
+conv-41       type-aware (episodic only)  663    153         317         153      9       0.165
+conv-42       none                        629    158         272         584      45      0.446
+conv-42       uniform                     629    158         272         266      33      0.285
+conv-42       type-aware (episodic only)  629    158         272         154      19      0.114
+conv-43       none                        680    151         321         657      23      0.570
+conv-43       uniform                     680    151         321         323      21      0.251
+conv-43       type-aware (episodic only)  680    151         321         150      8       0.029
+conv-44       none                        675    99          272         646      29      0.475
+conv-44       uniform                     675    99          272         275      22      0.253
+conv-44       type-aware (episodic only)  675    99          272         96       14      0.059
+conv-47       none                        689    109         251         667      22      0.601
+conv-47       uniform                     689    109         251         248      14      0.164
+conv-47       type-aware (episodic only)  689    109         251         108      10      0.082
+conv-48       none                        681    230         369         661      20      0.531
+conv-48       uniform                     681    230         369         360      15      0.287
+conv-48       type-aware (episodic only)  681    230         369         230      11      0.102
+conv-49       none                        509    137         237         472      37      0.436
+conv-49       uniform                     509    137         237         233      31      0.235
+conv-49       type-aware (episodic only)  509    137         237         133      21      0.093
+conv-50       none                        568    167         297         506      62      0.490
+conv-50       uniform                     568    167         297         274      57      0.283
+conv-50       type-aware (episodic only)  568    167         297         151      41      0.108
