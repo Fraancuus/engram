@@ -46,6 +46,7 @@ type pin struct {
 var pinned = pin{url: dataURL, sha256: dataSHA256, size: dataSize, want: locomo.Stats{
 	Conversations: 10, Sessions: 272, Turns: 5882, Captioned: 1226, Questions: 1986,
 	Category5: 446, Category1To4: 1540, NoEvidence: 4, Scored: 1536, Repaired: 2, Dropped: 3,
+	DanglingDates: 16,
 }}
 
 func main() {

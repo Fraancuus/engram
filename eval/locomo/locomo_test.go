@@ -170,7 +170,6 @@ func TestLoadSessionsAndDates(t *testing.T) {
 		name, conversation, key string
 	}{
 		{"session without a date", `"session_1": ` + turn, "session_1"},
-		{"date without a session", `"session_1": ` + turn + `, "session_1_date_time": "8:00 pm on 3 March, 2023", "session_2_date_time": "8:00 pm on 4 March, 2023"`, "session_2_date_time"},
 		{"unparseable date", `"session_1": ` + turn + `, "session_1_date_time": "noon, 3 March 2023"`, "session_1_date_time"},
 		{"repeated dia_id", `"session_1": ` + turn + `, "session_1_date_time": "8:00 pm on 3 March, 2023", "session_2": ` + turn + `, "session_2_date_time": "8:00 pm on 4 March, 2023"`, "session_2"},
 	} {
@@ -187,6 +186,23 @@ func TestLoadSessionsAndDates(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A date key with no session describes no turns: it is skipped and counted, and its value is
+// never read, so even an unparseable one is no error.
+func TestLoadSkipsDanglingDates(t *testing.T) {
+	t.Parallel()
+	turn := `[{"speaker": "Ana", "dia_id": "D1:1", "text": "x"}]`
+	body := `[{"qa": [], "sample_id": "conv-x", "conversation": {"session_1": ` + turn +
+		`, "session_1_date_time": "8:00 pm on 3 March, 2023", "session_2_date_time": "8:00 pm on 4 March, 2023", "session_3_date_time": "not a date"}}]`
+	path, sha, size := writeData(t, []byte(body))
+	convs, st, err := Load(path, sha, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.DanglingDates != 2 || st.Sessions != 1 || len(convs[0].Sessions) != 1 {
+		t.Errorf("DanglingDates %d, Sessions %d, kept %d; want 2, 1, 1", st.DanglingDates, st.Sessions, len(convs[0].Sessions))
 	}
 }
 

@@ -765,7 +765,7 @@ func TestWriteTable(t *testing.T) {
 		"data: locomo10.json sha256 test-data",
 		"vectors: model BAAI/bge-small-en-v1.5, dim 3, cache sha256 test-cache",
 		"k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH " + runtime.GOARCH + ", GOAMD64 " + goamd64() + ", " + runtime.Version(),
-		"conversations 2, sessions 5, turns 10 (1 with a caption)",
+		"conversations 2, sessions 5, turns 10 (1 with a caption); date keys with no session skipped 0",
 		"questions 7: category 5 skipped 1, categories 1 to 4 6, no evidence 1, scored 5; evidence ids repaired 2, dropped 2",
 	}
 	for i, want := range head {

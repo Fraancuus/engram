@@ -69,7 +69,8 @@ func WriteTable(out io.Writer, r *Results) error {
 	p("vectors: model %s, dim %d, cache sha256 %s\n", r.Header.Model, r.Header.Dim, r.CacheSHA256)
 	p("k %d, rerank none; every turn typed episodic; questions asked after the last session; GOARCH %s, GOAMD64 %s, %s\n",
 		K, runtime.GOARCH, goamd64(), runtime.Version())
-	p("conversations %d, sessions %d, turns %d (%d with a caption)\n", st.Conversations, st.Sessions, st.Turns, st.Captioned)
+	p("conversations %d, sessions %d, turns %d (%d with a caption); date keys with no session skipped %d\n",
+		st.Conversations, st.Sessions, st.Turns, st.Captioned, st.DanglingDates)
 	p("questions %d: category 5 skipped %d, categories 1 to 4 %d, no evidence %d, scored %d; evidence ids repaired %d, dropped %d\n",
 		st.Questions, st.Category5, st.Category1To4, st.NoEvidence, st.Scored, st.Repaired, st.Dropped)
 

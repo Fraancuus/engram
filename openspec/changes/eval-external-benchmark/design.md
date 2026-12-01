@@ -56,7 +56,8 @@ Facts the design rests on. Each was read in the code or measured during planning
   of numbers are adapted material is not settled by the text. This repository's license is TBD.
 - 10 conversations, 272 sessions (19 to 32 per conversation), 5,882 turns, 1,986 questions.
   1,226 turns carry a `blip_caption` key. Turns have no dates; every session has a
-  `session_<n>_date_time` such as `1:56 pm on 8 May, 2023`, and all 272 parse. Questions have
+  `session_<n>_date_time` such as `1:56 pm on 8 May, 2023`, and all 272 parse. 16 more date
+  keys, in `conv-26` (`session_20_date_time` to `session_35_date_time`), have no session (D4). Questions have
   no date. A conversation's sessions span 167 to 294 days.
 - Questions: 282 in category 1, 321 in category 2, 96 in category 3, 841 in category 4, 446 in
   category 5. Category 5 questions are altered so that their evidence turn does not answer
@@ -301,7 +302,9 @@ Parsing:
   `^session_(\d+)$` hold a list of turns `{speaker, dia_id, text}`, which may also carry
   `blip_caption`, `img_url`, `query` and `re-download`. Keys matching
   `^session_(\d+)_date_time$` hold the session's date. `speaker_a` and `speaker_b` are not
-  needed. A session without a date, a date without a session, a date that does not parse, or
+  needed. A `session_<n>_date_time` key with no `session_<n>` describes no turns: it is skipped
+  and counted in `Stats.DanglingDates`, and its value is never read. A session without a date,
+  a date of a real session that does not parse, or
   a `dia_id` seen twice in one conversation is an error naming the conversation and the key. A
   conversation with no session at all is an error naming the conversation: a replay could not
   start its first day.
@@ -331,12 +334,19 @@ Questions:
 
 Expected on the pinned file: 10 conversations, 272 sessions, 5,882 turns, 1,226 with a caption,
 1,986 questions, 446 in category 5, 1,540 in categories 1 to 4, 4 without evidence, 1,536
-scored, 2 ids repaired, 3 dropped. These are the expected `Stats` in `cmd/eval-locomo`. `-embed`
+scored, 2 ids repaired, 3 dropped, 16 date keys with no session skipped. These are the expected `Stats` in `cmd/eval-locomo`. `-embed`
 and the run compare them with what `Load` returned and stop with exit 1 on any difference;
 `-fetch` checks the file with `Load` only, its size and its sha256 (D3). The message says that
 this is a loader defect, that nothing was scored and that nothing should be published, and
 prints both sets of counts. This is a self-check of the loader, not of the result. Per category, the scored questions are 282, 321, 92 and 841; the
 report prints no breakdown by category.
+
+Added 2026-12-01, after the embed step of 2026-11-22 stopped at `Load` on `conv-26` (keys
+`session_20_date_time` to `session_35_date_time` have no session; see
+`results/locomo-run-stderr.txt`). No arm had run and no score existed. Only key names were
+counted to find this: 272 sessions, 288 date keys. The options (skip and count, skip silently,
+stop the change) were put to Franco with skip-and-count recommended; he answered 'continue'. The
+rule changes no turn, no date of a real session and no question.
 
 ### D5. The vector cache
 
@@ -607,7 +617,7 @@ With every turn typed episodic, the type-aware arm differs from the uniform arm 
 data: locomo10.json sha256 <64 hex>
 vectors: model BAAI/bge-small-en-v1.5, dim 384, cache sha256 <64 hex>
 k 5, rerank none; every turn typed episodic; questions asked after the last session; GOARCH <runtime.GOARCH>, GOAMD64 <level>, <runtime.Version()>
-conversations 10, sessions 272, turns 5882 (1226 with a caption)
+conversations 10, sessions 272, turns 5882 (1226 with a caption); date keys with no session skipped 16
 questions 1986: category 5 skipped 446, categories 1 to 4 1540, no evidence 4, scored 1536; evidence ids repaired 2, dropped 3
 
 arm  precision@5  recall@5  ndcg@5  mrr  written  merged  pruned  present

@@ -88,7 +88,7 @@ and a run MUST each call it with the pinned sha256 and size. `-fetch` MUST check
 `Load` MUST make one memory per dialog turn with content `<speaker> said, "<text>"`, followed by
 ` and shared <blip_caption>` when the turn has a `blip_caption` key. It MUST read each
 `session_<n>_date_time` with layout `3:04 pm on 2 January, 2006` as UTC, MUST sort sessions by time
-then number, and MUST keep questions of categories 1 to 4 in file order, skipping category 5.
+then number, and MUST keep questions of categories 1 to 4 in file order, skipping category 5. A date key with no session MUST be skipped and counted, not an error.
 
 #### Scenario: Content without a caption
 - **WHEN** a turn is `{"speaker": "Ana", "dia_id": "D1:1", "text": "Hi Ben!"}`
@@ -101,6 +101,10 @@ then number, and MUST keep questions of categories 1 to 4 in file order, skippin
 #### Scenario: Dates at fixed times
 - **WHEN** session 1 is dated `8:00 pm on 3 March, 2023` and session 2 `8:00 am on 3 March, 2023`
 - **THEN** session 2 comes first, at 2023-03-03T08:00:00Z, then session 1 at 2023-03-03T20:00:00Z
+
+#### Scenario: Date key with no session
+- **WHEN** a conversation has `session_2_date_time` with an unparseable value and no `session_2`
+- **THEN** `Load` returns no error, `Stats.DanglingDates` is 1 and the session count is unchanged
 
 #### Scenario: Unparseable date
 - **WHEN** a session's date is `noon, 3 March 2023`
@@ -133,11 +137,11 @@ be skipped and counted. Repairs and drops MUST be counted over categories 1 to 4
 - **THEN** it is skipped and `Stats.NoEvidence` counts it
 
 ### Requirement: Loader self-check
-On the pinned file, `-embed` and a run MUST compare the `Stats` that `Load` returns with constants:
-10 conversations, 272 sessions, 5,882 turns, 1,226 with a caption, 1,986 questions, 446 in category
-5, 1,540 in categories 1 to 4, 4 without evidence, 1,536 scored, 2 ids repaired and 3 dropped. On any
-difference it MUST say that this is a loader defect, that nothing was scored and nothing should be
-published, print both sets of counts, and exit 1 before embedding or replaying.
+On the pinned file, `-embed` and a run MUST compare the `Stats` from `Load` with constants: 10
+conversations, 272 sessions, 5,882 turns, 1,226 captioned, 1,986 questions, 446 in category 5, 1,540
+in categories 1 to 4, 4 without evidence, 1,536 scored, 2 repaired, 3 dropped, 16 date keys with no
+session. On any difference it MUST say loader defect, nothing scored, nothing to publish, print both
+sets of counts, and exit 1 before embedding or replaying.
 
 #### Scenario: Mismatch stops the command
 - **WHEN** `-embed` runs and the expected `Stats` differ from the loaded ones in `Dropped` only
@@ -330,7 +334,7 @@ the per-conversation table. Every table MUST label the third arm `type-aware (ep
 
 #### Scenario: Header lines
 - **WHEN** the report is printed for the fixture
-- **THEN** line 1 is the title, line 5 is the settings line ending in `GOARCH` and its value, `GOAMD64` and its level, and the Go version, and it prints no latency
+- **THEN** line 1 is the title, line 5 is the settings line ending in `GOARCH` and its value, `GOAMD64` and its level, and the Go version, and it prints no latency, and line 6 ends `date keys with no session skipped <n>`
 
 #### Scenario: Arm table columns
 - **WHEN** the report is printed

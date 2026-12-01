@@ -58,6 +58,7 @@ type Stats struct {
 	Scored                         int
 	Repaired                       int // evidence ids changed by a rule below that then match a turn
 	Dropped                        int // evidence ids that match no turn
+	DanglingDates                  int // session_<n>_date_time keys with no session_<n>, skipped
 }
 
 // dateLayout reads a session date such as "1:56 pm on 8 May, 2023"; with no zone, as UTC.
@@ -164,9 +165,9 @@ func parse(s rawSample, st *Stats) (Conversation, error) {
 			dateByN[n] = v
 		}
 	}
-	for _, n := range slices.Sorted(maps.Keys(dateByN)) {
+	for n := range dateByN {
 		if _, ok := turnsByN[n]; !ok {
-			return Conversation{}, fmt.Errorf("conversation %s: key session_%d_date_time has no session_%d", c.ID, n, n)
+			st.DanglingDates++ // describes no turns; its value is never read
 		}
 	}
 	if len(turnsByN) == 0 {
