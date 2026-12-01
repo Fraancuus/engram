@@ -6,9 +6,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	eneo4j "github.com/Fraancuus/engram/neo4j"
 	neo4jdriver "github.com/neo4j/neo4j-go-driver/v5/neo4j"
 )
 
@@ -115,4 +117,67 @@ func TestStoreClaimRunWindow(t *testing.T) {
 			t.Fatalf("ClaimRun = (%v, %v), want (false, an error)", ok, err)
 		}
 	})
+}
+
+func TestStoreClaimRunExclusive(t *testing.T) {
+	stores := []*eneo4j.Store{testStore(t), testStore(t)} // two drivers, as two engramd processes
+	d := testDriver(t)
+	ctx := context.Background()
+	res, err := neo4jdriver.ExecuteQuery(ctx, d,
+		`SHOW CONSTRAINTS YIELD name WHERE name = 'ops_state_key' RETURN count(*) AS c`,
+		nil, neo4jdriver.EagerResultTransformer)
+	if err != nil {
+		t.Fatalf("show constraints: %v", err)
+	}
+	if c, _ := res.Records[0].Get("c"); c.(int64) != 1 {
+		t.Fatal("constraint ops_state_key is missing: apply schema/001_init.cypher")
+	}
+
+	const callers, rounds = 20, 50
+	for _, tc := range []struct {
+		name string
+		old  bool // a run older than the window is recorded before the round
+	}{{"node missing", false}, {"old run recorded", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := 0
+			for r, key := range claimKeys(t, d, "exclusive", rounds) {
+				if tc.old {
+					if ok, err := stores[0].ClaimRun(ctx, key, claimT0.Add(-25*time.Hour), claimWindow); !ok || err != nil {
+						t.Fatalf("round %d: seed claim = (%v, %v)", r, ok, err)
+					}
+				}
+				granted := make([]bool, callers)
+				errs := make([]error, callers)
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				for i := range callers {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						now := claimT0.Add(time.Duration(i) * time.Millisecond)
+						granted[i], errs[i] = stores[i%2].ClaimRun(ctx, key, now, claimWindow)
+					}()
+				}
+				close(start)
+				wg.Wait()
+				n := 0
+				for i := range callers {
+					if errs[i] != nil {
+						t.Fatalf("round %d caller %d: %v", r, i, errs[i])
+					}
+					if granted[i] {
+						n++
+					}
+				}
+				if nodes, _, _ := opsState(t, d, key); n != 1 || nodes != 1 {
+					bad++
+					t.Errorf("round %d: %d of %d callers granted, %d nodes; want 1 and 1", r, n, callers, nodes)
+				}
+			}
+			if bad > 0 {
+				t.Logf("%d of %d rounds not exclusive", bad, rounds)
+			}
+		})
+	}
 }
