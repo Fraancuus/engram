@@ -343,7 +343,7 @@ report prints no breakdown by category.
 
 Added 2026-12-01, after the embed step of 2026-11-22 stopped at `Load` on `conv-26` (keys
 `session_20_date_time` to `session_35_date_time` have no session; see
-`results/locomo-run-stderr.txt`). No arm had run and no score existed. Only key names were
+`results/locomo-embed-stop-stderr.txt`). No arm had run and no score existed. Only key names were
 counted to find this: 272 sessions, 288 date keys. The options (skip and count, skip silently,
 stop the change) were put to Franco with skip-and-count recommended; he answered 'continue'. The
 rule changes no turn, no date of a real session and no question.
