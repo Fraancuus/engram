@@ -504,3 +504,5 @@ Run: `git diff --stat origin/main -- eval/ cmd/eval/ cmd/eval-locomo/`
 Expected: no output. CI runs the eval gate.
 
 After this plan, `/visual-plan` runs on `plan.md` and `design.md` into `plans/remember-error-hardening/` for Franco's review. Every decision from that review goes back into `design.md` and `plan.md` before apply.
+
+Franco's rulings (2026-12-01), recorded in `design.md` Open Questions: (1) approach A, the rerun in `Store.Link`; (2) three attempts, no backoff; (3) the `forget` not-found rewrite (D5, task 2.3) stays in this PR.

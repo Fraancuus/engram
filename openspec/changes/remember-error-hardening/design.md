@@ -259,10 +259,11 @@ None. No schema, data or configuration change. Rolling back is reverting the com
 
 ## Open Questions
 
-1. **A, B or C for #40?** A, the bounded rerun in `(*Store).Link`, is recommended and is what the
-   plan implements. B, a lock-first `Link`, removes the race but adds a lock order across up to 69
-   nodes, which can deadlock. C, best-effort links in the handler, silently loses explicit links
-   during a real outage.
-2. **`linkAttempts = 3`, no backoff?** Recommended as written (D1).
-3. **Keep D5, the `forget` not-found rewrite, in this PR?** Recommended: yes. If Franco drops it,
-   remove task 3.3 and the second requirement of `tool-error-text`.
+Closed by Franco on 2026-12-01.
+
+1. **A, B or C for #40?** Answer: A, the bounded rerun in `(*Store).Link`. B, a lock-first `Link`,
+   removes the race but adds a lock order across up to 69 nodes, which can deadlock. C,
+   best-effort links in the handler, silently loses explicit links during a real outage.
+2. **`linkAttempts = 3`, no backoff?** Answer: three attempts, no backoff (D1).
+3. **Keep D5, the `forget` not-found rewrite, in this PR?** Answer: yes, it stays in this PR
+   (task 2.3 and the second requirement of `tool-error-text`).
