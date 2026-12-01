@@ -14,7 +14,7 @@ From the repo root:
 
 ```bash
 docker compose up -d --wait                                         # Neo4j + TEI embed + TEI rerank
-docker compose exec -T neo4j cypher-shell < schema/001_init.cypher  # once per fresh volume
+docker compose exec -T neo4j cypher-shell < schema/001_init.cypher  # once per fresh volume, and again after an upgrade that changes it (ops_state_key)
 go install ./cmd/engramd                                            # puts engramd on PATH
 ```
 
@@ -84,12 +84,12 @@ call in `hard` mode, then `memory_stats` again with `counts.total` back at zero.
 database, including any left by earlier runs and tests. The prompts above name the namespace, so
 the output stays scoped. If an unscoped call appears on screen, stop the take and run it again.
 
-**The `sweep` section fills in after a minute.** `sweep.last_run_at` is `null` and `last_pruned`
-and `total_pruned` are 0 until the first sweep pass completes. A stdio client starts `engramd` for
-its own session, and the first pass runs one minute after start, then hourly. A take shorter than
-a minute shows the empty block; a longer one shows a timestamp and the counts of that pass. The
-stats are kept in memory, are not persisted, and cover all namespaces but only this process's
-passes.
+**The `sweep` section is usually empty.** `sweep.last_run_at` is `null` and `last_pruned`
+and `total_pruned` are 0 until this process completes a run. A stdio client starts `engramd` for
+its own session; processes sharing a store take turns, each trying one minute after start and then
+hourly, and only one run per 24 hours is granted. The section fills in only if this session's
+process wins the day's claim, and in most takes it stays `null` and 0. The stats are kept in
+memory, are not persisted, and cover all namespaces but only this process's runs.
 
 **Scoped `store_size` is the namespace's size.** If the agent reports a scoped call's `store_size`
 as the whole store's size, stop the take and run it again.

@@ -244,7 +244,12 @@ Bring up the stack, apply the schema, install the binary, and add it to Claude C
 
 ```bash
 docker compose up -d --wait                                        # Neo4j + TEI embed + TEI rerank (first run pulls images + models)
-docker compose exec -T neo4j cypher-shell < schema/001_init.cypher # apply schema (idempotent)
+docker compose exec -T neo4j cypher-shell < schema/001_init.cypher # apply schema (idempotent; run again after an upgrade that changes it)
+```
+
+Engram 2026-12 adds the constraint `ops_state_key`. On an existing volume, apply `schema/001_init.cypher` again. If it fails with `ConstraintCreationFailed` naming `OpsState`, run `MATCH (o:OpsState) DETACH DELETE o` in `cypher-shell` and apply it again; this loses only the time of the last sweep.
+
+```bash
 go install ./cmd/engramd                                           # puts engramd on PATH
 claude mcp add --scope local engram -- engramd                     # per person, tracks nothing in the repo
 ```
@@ -258,7 +263,7 @@ and Claude Code marks the server failed with `Connection closed`. See
 - **`remember`** — `{content, type, namespace, importance?, source?, entities?, links?, supersedes?}` → `{memory_id, deduped, superseded?}`. Embeds the content, deduplicates within the namespace (reinforcing a near-identical memory instead of inserting), writes `:Entity` nodes + `[:MENTIONS]` edges, and **auto-links** to sufficiently-similar neighbors (plus any explicit `links`). A procedural or semantic write naming `supersedes` replaces those memories; such a superseding write never dedups into what it replaces, and dedups only into identical content of its own type.
 - **`recall`** — `{query, namespaces?, k?, include_forgotten?}` → ranked `[{id, content, score, type, namespace, provenance}]`. Vector kNN seeds are expanded via 1-hop `[:LINKS]` and entity bridges (cross-namespace unless scoped), scored as similarity + 0.3 importance + 0.01 retrievability. Retrievability filters candidates before the pool is cut (**decayed/soft-forgotten memories excluded** unless `include_forgotten`) and adds at most 0.01 to the score, so it only breaks near-ties. Results are then **reranked by a cross-encoder** and packed under a **token budget**; returned memories are **reinforced on access**. `provenance.retrieved_via` reports how each result surfaced (`vector` / `link` / `entity:<name>`).
 - **`forget`** — `{id, mode}` → `{ok}`, where `mode` is `soft` (exclude from recall, recoverable), `hard` (delete), `pin` (protect from decay), or `supersede` (mark replaced).
-- **`memory_stats`** — `{namespace?}` → `{counts, retrievability, store_size, sweep}`. `counts` holds the total, live, superseded, forgotten and pinned rows, plus all rows by type and by namespace. `retrievability` is the active decay model, a ten-bucket histogram over live rows, the number below the recall threshold, and whether it was sampled. `store_size` counts memories, link edges and entity bridges, and follows `namespace` like the rest. `sweep` gives the last run time and the pruned counts. Without `namespace` it covers every namespace in the database. Sweep figures ignore `namespace`, cover only this process's passes, and read empty until its first pass, one minute in.
+- **`memory_stats`** — `{namespace?}` → `{counts, retrievability, store_size, sweep}`. `counts` holds the total, live, superseded, forgotten and pinned rows, plus all rows by type and by namespace. `retrievability` is the active decay model, a ten-bucket histogram over live rows, the number below the recall threshold, and whether it was sampled. `store_size` counts memories, link edges and entity bridges, and follows `namespace` like the rest. `sweep` gives the last run time and the pruned counts. Without `namespace` it covers every namespace in the database. Sweep figures ignore `namespace`, cover only this process's runs, and processes sharing a store take turns: each tries one minute in and then hourly, and only one run per 24 hours is granted, so the block is usually empty.
 
 A background **decay sweep** periodically hard-prunes memories whose retrievability has fallen below a floor (protected: pinned memories always; under type-aware, also procedural memories that are not superseded). The eval measures the effect of this forgetting.
 

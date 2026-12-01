@@ -18,7 +18,7 @@ Full spec: `docs/engram-prd-v1.md`. Go conventions: `docs/engram-go-rules.md`
 - `inference/` — Embedder/Reranker adapter (sidecar HTTP client).
 - `mcp/` — MCP adapter over stdio. Tools: remember, recall, forget, memory_stats.
 - `sweep/` — the decay sweep goroutine; hard-prunes below the retrievability floor.
-- `schema/` — `001_init.cypher`: constraints + the vector index. Applied by hand; no Go
+- `schema/` — `001_init.cypher`: constraints (including `ops_state_key` on the operational-state node `:OpsState`) + the vector index. Applied by hand; no Go
   code applies it.
 - `mock/` — fakes implementing the domain ports, for tests + the eval.
 - `internal/` — not importable by consumers.
@@ -166,7 +166,7 @@ CI also runs `govulncheck`, CodeQL, gitleaks and the eval gate.
   `schema/` or `cmd/engramd/` runs them against the real stack, from Git Bash (PowerShell has no `<`):
   ```bash
   docker compose up -d --wait
-  docker compose exec -T neo4j cypher-shell < schema/001_init.cypher  # once per fresh volume
+  docker compose exec -T neo4j cypher-shell < schema/001_init.cypher  # once per fresh volume, and again after an upgrade that changes it (ops_state_key)
   go test -race -tags integration -v ./...
   ```
   With Neo4j down these tests skip rather than fail, and `go test` still exits 0. A `SKIP`

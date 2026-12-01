@@ -85,6 +85,8 @@ image change also check once that the test fails with the `SET m.sweep_check = t
 at a fixed three attempts. Both are integration tests, so rerun them with any change to `Link` and
 whenever the Neo4j image changes.
 
+`TestStoreClaimRunExclusive` in `neo4j/` is the only guard of the sweep claim's exclusivity. Rerun it with the others when the Neo4j image changes, and once check that it fails with the `SET o.claim_lock = true` and `REMOVE o.claim_lock` lines taken out of `ClaimRun`, then restore them.
+
 ## Before you push
 
 ```bash
