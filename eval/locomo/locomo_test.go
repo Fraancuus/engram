@@ -206,6 +206,17 @@ func TestLoadSkipsDanglingDates(t *testing.T) {
 	}
 }
 
+// A conversation whose only keys are date keys has no session once they are skipped.
+func TestLoadOnlyDanglingDatesHasNoSession(t *testing.T) {
+	t.Parallel()
+	body := `[{"qa": [], "sample_id": "conv-x", "conversation": {"session_1_date_time": "8:00 pm on 3 March, 2023"}}]`
+	path, sha, size := writeData(t, []byte(body))
+	_, _, err := Load(path, sha, size)
+	if err == nil || !strings.Contains(err.Error(), "has no session") {
+		t.Fatalf("Load error = %v, want one containing %q", err, "has no session")
+	}
+}
+
 func TestNormaliseEvidence(t *testing.T) {
 	t.Parallel()
 	turns := map[string]bool{"D1:1": true, "D1:2": true, "D2:1": true, "D2:2": true, "D3:2": true}
