@@ -25,6 +25,8 @@ Full spec: `docs/engram-prd-v1.md`. Go conventions: `docs/engram-go-rules.md`
 - `cmd/engramd/` — the service; wires deps by hand in `main()`.
 - `cmd/eval/` — the eval harness binary. `--ci` is the live gate: it fails when arm
   `type-aware` precision@5 drops more than 0.02 below `eval/baseline.json`.
+- `eval/locomo/` — loader, vector cache, replay and report of the LoCoMo external check; not gated.
+- `cmd/eval-locomo/` — `-fetch`, `-embed`, then a run; the only new non-test file that imports `inference`.
 - `eval/` — generator, arms, metrics, report (anti-circularity: ground-truth labels,
   never the reranker judging itself).
 - `openspec/` — per-artifact rules (`config.yaml`), the superspec schema, synced `specs/`,

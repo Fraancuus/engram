@@ -1075,6 +1075,7 @@ cache.
   cache's sha256 and `runtime.GOARCH`, the results file records the `tei` image, and the
   one real run is done on amd64, as the synthetic baseline is. This is also why the run is not
   gated.
+- **[The vector cache is trusted beyond its header.]** The loader checks the cache's model, dim and hashes, not each vector. → A hand-edited cache would change results unnoticed, apart from its printed sha256.
 - **[Ten conversations.]** The standard deviations are over ten values, and ten is a small
   sample. → A per-conversation prediction is called held only at 10 of 10; otherwise the count
   is given. There is no significance test.
