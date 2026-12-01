@@ -151,7 +151,7 @@ compile included. `TEI_URL` decides where the texts are sent, so point it only a
 trust. A run needs no sidecar; the run itself took 11 s.
 
 The one recorded run, 2026-12-01, amd64: an excerpt of
-`openspec/changes/eval-external-benchmark/results/locomo-run.txt`, the program's two caption
+`openspec/changes/archive/2026-12-01-eval-external-benchmark/results/locomo-run.txt`, the program's two caption
 lines and then its tables. The per-conversation table behind the "10 of 10" outcomes is in that
 file. 16 date keys with no session are skipped and counted.
 
