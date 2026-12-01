@@ -97,6 +97,8 @@ func TestDoForgetInvalidModeEchoCapped(t *testing.T) {
 		{"long ascii", strings.Repeat("x", maxContentBytes), `"` + strings.Repeat("x", 32) + `"`},
 		{"multi-byte", strings.Repeat("語", 40), `"` + strings.Repeat("語", 32) + `"`},
 		{"short wrong value", "nuke", `"nuke"`},
+		{"invalid bytes", strings.Repeat("ÿ", 40), `"` + strings.Repeat(`ÿ`, 32) + `"`},
+		{"bidi override", "a\u202eb", `"a\u202eb"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -107,7 +109,7 @@ func TestDoForgetInvalidModeEchoCapped(t *testing.T) {
 			if err == nil || err.Error() != want {
 				t.Fatalf("err = %.80v, want %q", err, want)
 			}
-			if len(st.Forgot)+len(st.PinnedIDs)+len(st.Deleted) != 0 {
+			if len(st.Forgot)+len(st.PinnedIDs)+len(st.Deleted)+len(st.Superseded) != 0 {
 				t.Error("an invalid mode reached the store")
 			}
 		})
