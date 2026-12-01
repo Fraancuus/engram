@@ -165,7 +165,7 @@ func TestStdioAllTools(t *testing.T) {
 		t.Fatalf("remember returned no memory_id: %v", rem)
 	}
 	a.close(t)
-	for _, want := range []string{"sweep_first_delay=1m0s", "sweep_interval=1h0m0s"} {
+	for _, want := range []string{"sweep_first_delay=1m0s", "sweep_interval=1h0m0s", "sweep_window=24h0m0s"} {
 		if !strings.Contains(a.stderr.String(), want) {
 			t.Errorf("engramd startup log lacks %s:\n%s", want, a.stderr)
 		}
