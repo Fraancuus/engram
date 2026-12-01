@@ -2,6 +2,7 @@ package neo4j
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -244,9 +245,12 @@ RETURN count(m) AS c`
 	return nil
 }
 
+// linkAttempts bounds how often Link runs its statement while targets are deleted under it.
+const linkAttempts = 3
+
 // Link creates weighted [:LINKS] edges from `from` to each target, idempotently (MERGE).
-// A target that does not exist is silently skipped, and self-links are refused; an empty
-// list is a no-op.
+// A target that does not exist, including one deleted while the statement runs, is silently
+// skipped, and self-links are refused; an empty list is a no-op.
 func (s *Store) Link(ctx context.Context, from engram.MemoryID, links []engram.Link) error {
 	if len(links) == 0 {
 		return nil
@@ -268,8 +272,18 @@ RETURN count(a) AS c`
 	for i, l := range links {
 		rows[i] = map[string]any{"to": string(l.To), "weight": l.Weight}
 	}
-	res, err := neo4jdriver.ExecuteQuery(ctx, s.driver, q,
-		map[string]any{"from": string(from), "links": rows}, neo4jdriver.EagerResultTransformer)
+	params := map[string]any{"from": string(from), "links": rows}
+	// A target deleted after MATCH found it fails the MERGE with EntityNotFound. The failed
+	// attempt rolled back, and on the rerun the target no longer matches, so it is skipped like
+	// one that was already gone. A deleted source reruns into the count(a) = 0 branch below.
+	var res *neo4jdriver.EagerResult
+	var err error
+	for range linkAttempts {
+		res, err = neo4jdriver.ExecuteQuery(ctx, s.driver, q, params, neo4jdriver.EagerResultTransformer)
+		if !entityNotFound(err) {
+			break
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("link %q: %w", from, err)
 	}
@@ -831,4 +845,12 @@ ORDER BY m.id LIMIT $limit`
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// entityNotFound reports whether err is Neo4j's EntityNotFound: another transaction deleted a
+// node after this statement matched it and before the statement wrote to it. The driver does
+// not retry it, because it is a client error.
+func entityNotFound(err error) bool {
+	var ne *neo4jdriver.Neo4jError
+	return errors.As(err, &ne) && ne.Code == "Neo.ClientError.Statement.EntityNotFound"
 }
