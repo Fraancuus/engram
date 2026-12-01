@@ -27,6 +27,10 @@ type Pruner interface {
 // means another process has swept within the window.
 type Claim func(ctx context.Context, now time.Time) (granted bool, err error)
 
+// maxPassesPerRun bounds the passes of one granted attempt: a day of hourly passes, the most a
+// process that ran all day made before attempts needed a claim.
+const maxPassesPerRun = 24
+
 // Sweeper periodically hard-prunes decayed memories. Construct it with New and drive it
 // with Run; SweepOnce is the tested core.
 type Sweeper struct {
@@ -75,10 +79,17 @@ func New(p Pruner, d engram.DecayModel, c engram.Clock, interval, grace time.Dur
 // neither is counted or logged.
 // now is passed explicitly so the eval can virtualize time.
 func (s *Sweeper) SweepOnce(ctx context.Context, now time.Time) (pruned int, err error) {
+	pruned, _, err = s.pass(ctx, now)
+	return pruned, err
+}
+
+// pass is SweepOnce that also reports how many candidates it read, so an attempt can tell a full
+// batch from the end of the backlog.
+func (s *Sweeper) pass(ctx context.Context, now time.Time) (pruned, read int, err error) {
 	before := now.Add(-s.grace)
 	cands, err := s.pruner.PruneCandidates(ctx, before, s.batch)
 	if err != nil {
-		return 0, fmt.Errorf("sweep candidates: %w", err)
+		return 0, 0, fmt.Errorf("sweep candidates: %w", err)
 	}
 	for _, m := range cands {
 		if m.Pinned {
@@ -95,7 +106,7 @@ func (s *Sweeper) SweepOnce(ctx context.Context, now time.Time) (pruned int, err
 			}
 		}
 	}
-	return pruned, nil
+	return pruned, len(cands), nil
 }
 
 // Run makes attempts until ctx is cancelled: one once firstDelay has elapsed, then one per
@@ -123,7 +134,10 @@ func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim
 	}
 }
 
-// tick is one attempt. It reads now once, so the claim and the pass use the same time.
+// tick is one attempt. It reads now once, so the claim and every pass use the same time. A
+// granted attempt repeats the pass while the last one read a full batch and pruned something, at
+// most maxPassesPerRun times: a short read is the end of the backlog, and a pass that pruned
+// nothing would read the same rows again.
 func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -141,19 +155,29 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 			return // another process swept within the window
 		}
 	}
-	n, err := s.SweepOnce(ctx, now)
-	if err != nil {
-		s.log.Error("sweep failed", "err", err)
-		return
+	total := 0
+	for i := range maxPassesPerRun {
+		n, read, err := s.pass(ctx, now)
+		if err != nil {
+			s.log.Error("sweep failed", "err", err, "pass", i+1)
+			if i == 0 {
+				return
+			}
+			break // keep what the earlier passes pruned
+		}
+		total += n
+		if read < s.batch || n == 0 {
+			break
+		}
 	}
-	s.record(now, n)
-	if n > 0 {
-		s.log.Info("sweep pruned decayed memories", "count", n)
+	s.record(now, total)
+	if total > 0 {
+		s.log.Info("sweep pruned decayed memories", "count", total)
 	}
 }
 
-// record stores a completed pass. A pass that returns an error never reaches it; a pass
-// whose deletes all failed still records, with count 0.
+// record stores a completed attempt. An attempt whose first pass returns an error never reaches
+// it; one whose deletes all failed still records, with count 0.
 func (s *Sweeper) record(now time.Time, pruned int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -616,3 +616,56 @@ func TestRunAsksClaimEveryAttempt(t *testing.T) {
 		}
 	})
 }
+
+// countingPruner counts candidate reads and, from read failFrom on when it is set, fails them.
+type countingPruner struct {
+	*mock.FakeStore
+	reads    int
+	failFrom int
+}
+
+func (c *countingPruner) PruneCandidates(ctx context.Context, before time.Time, limit int) ([]engram.Memory, error) {
+	c.reads++
+	if c.failFrom > 0 && c.reads >= c.failFrom {
+		return nil, errors.New("pass boom")
+	}
+	return c.FakeStore.PruneCandidates(ctx, before, limit)
+}
+
+func TestTickDrain(t *testing.T) {
+	t.Parallel()
+	two := []engram.Memory{{ID: "a"}, {ID: "b"}}
+	for _, tc := range []struct {
+		name       string
+		cands      []engram.Memory
+		r          float64
+		failFrom   int
+		wantReads  int
+		wantPruned int
+		wantErrors int
+	}{
+		// FakeStore returns the same rows on every read, so full batches run to the bound.
+		{"full batches stop at the bound", two, 0.0199, 0, maxPassesPerRun, 2 * maxPassesPerRun, 0},
+		{"a short read ends the attempt", two[:1], 0, 0, 1, 1, 0},
+		{"a pass that prunes nothing ends it", two, 0.02, 0, 1, 0, 0},
+		{"a later pass fails", two, 0, 2, 2, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			p := &countingPruner{FakeStore: &mock.FakeStore{PruneCands: tc.cands}, failFrom: tc.failFrom}
+			s := debugSweeper(p, mock.FakeDecay{R: tc.r}, &stepClock{t: statsT0}, 2, &logs)
+			s.tick(context.Background(), (&claimRec{granted: true}).claim)
+			if p.reads != tc.wantReads {
+				t.Errorf("passes = %d, want %d", p.reads, tc.wantReads)
+			}
+			want := engram.SweepStats{LastRunAt: statsT0, LastPruned: tc.wantPruned, TotalPruned: tc.wantPruned}
+			if got := s.Stats(); got != want {
+				t.Errorf("Stats() = %+v, want %+v", got, want)
+			}
+			if n := strings.Count(logs.String(), "level=ERROR"); n != tc.wantErrors {
+				t.Errorf("%d error records, want %d:\n%s", n, tc.wantErrors, logs.String())
+			}
+		})
+	}
+}
