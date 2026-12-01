@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -733,5 +734,55 @@ func TestTickDrainCancelled(t *testing.T) {
 				t.Errorf("%d error records for a cancellation, want 0:\n%s", n, logs.String())
 			}
 		})
+	}
+}
+
+// A store call that is cancelled while in flight returns the context's error, wrapped as the real
+// store wraps it. The attempt ends quietly and records what it pruned.
+type inflightPruner struct {
+	*mock.FakeStore
+	cancel context.CancelFunc
+}
+
+func (p *inflightPruner) DeleteIfStale(ctx context.Context, _ engram.MemoryID, _ time.Time) (bool, error) {
+	p.cancel()
+	return false, fmt.Errorf("neo4j delete: %w", ctx.Err())
+}
+
+func TestTickDeleteCancelledInFlight(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	p := &inflightPruner{FakeStore: &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}, {ID: "b"}}}, cancel: cancel}
+	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
+	s.tick(ctx, (&claimRec{granted: true}).claim)
+	if got, want := s.Stats(), (engram.SweepStats{LastRunAt: statsT0}); got != want {
+		t.Errorf("Stats() = %+v, want %+v", got, want)
+	}
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 0 {
+		t.Errorf("%d error records for a cancelled delete, want 0:\n%s", n, logs.String())
+	}
+}
+
+func TestTickClaimCancelledInFlight(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
+	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
+	s.tick(ctx, func(ctx context.Context, _ time.Time) (bool, error) {
+		cancel()
+		return false, fmt.Errorf("neo4j claim: %w", ctx.Err())
+	})
+	if !p.PruneBefore.IsZero() || len(p.Deleted) != 0 {
+		t.Errorf("a cancelled claim ran a pass: cutoff %v, deletes %v", p.PruneBefore, p.Deleted)
+	}
+	if got := s.Stats(); got != (engram.SweepStats{}) {
+		t.Errorf("Stats() = %+v, want zero", got)
+	}
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 0 {
+		t.Errorf("%d error records for a cancelled claim, want 0:\n%s", n, logs.String())
 	}
 }

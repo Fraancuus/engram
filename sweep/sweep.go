@@ -101,7 +101,9 @@ func (s *Sweeper) pass(ctx context.Context, now time.Time) (pruned, read int, er
 		if s.decay.Retrievability(m, now) < s.hardFloor {
 			deleted, err := s.pruner.DeleteIfStale(ctx, m.ID, before)
 			if err != nil {
-				s.log.Error("sweep: delete failed", "id", m.ID, "err", err)
+				if ctx.Err() == nil { // a call cut short by cancellation is not a failure
+					s.log.Error("sweep: delete failed", "id", m.ID, "err", err)
+				}
 				continue
 			}
 			if deleted {
@@ -151,7 +153,9 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 	if claim != nil {
 		granted, err := claim(ctx, now)
 		if err != nil {
-			s.log.Error("sweep claim failed", "err", err)
+			if ctx.Err() == nil { // a claim cut short by cancellation is not a failure
+				s.log.Error("sweep claim failed", "err", err)
+			}
 			return
 		}
 		if !granted {

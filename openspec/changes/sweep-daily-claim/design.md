@@ -356,8 +356,10 @@ named, not mysterious (**measured** in the dry run).
   and a batch with one decayed row prunes one row per pass. This is unchanged from `main` and out of
   scope here; follow-up issue #48 covers it.
 - [Shutdown in the middle of a drain] → Fixed in this change: the delete loop and the drain loop
-  check `ctx`, a cancelled attempt logs no error, and the rows pruned before it are recorded
-  (`TestTickDrainCancelled`). Before the fix a cancel left one Error line per remaining id, up to 500.
+  check `ctx`, the rows pruned before the cancel are recorded, and a delete or claim that fails
+  while `ctx` is cancelled is not logged (only an error with a live `ctx` is). Tests:
+  `TestTickDrainCancelled`, `TestTickDeleteCancelledInFlight`, `TestTickClaimCancelledInFlight`.
+  Before the fix a cancel left one Error line per remaining id, up to 500.
 - [Most sessions now show a null sweep block] → Documented (D9); the description already says so.
 
 Review records. Architect: sound. Reviewer and security: nothing blocking. Skeptic: no claim
