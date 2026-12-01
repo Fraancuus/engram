@@ -1,0 +1,416 @@
+---
+title: "Remember Error Hardening: remember stops reporting a false outage, and tool errors stop echoing caller input"
+kind: plan
+localOnly: true
+---
+
+### Summary
+
+<Callout id="summary" tone="warning">
+
+**Today (#40).** `remember` stores the memory, then links it to similar ones. If one of those link targets is deleted by the sweep or a hard `forget` while the link statement runs, Neo4j fails the statement with `EntityNotFound`. The agent is told `remember: store unavailable`, although the memory is stored. `supersedes` is not applied, and an agent that does not retry believes the write failed. The issue measured this in about 60 of 100 overlapping rounds.
+
+**After.** `(*Store).Link` reruns its unchanged statement on that one error, at most 3 attempts. The deleted target no longer matches on the rerun and is skipped, as a target that was already gone is today. `remember` answers with the new id.
+
+**Today (#41).** An invalid `type` (`remember`) or `mode` (`forget`) is quoted back in full, however long. **After.** Both quote at most 32 runes, and a short wrong value reads exactly as before. The `forget` not-found reply is rebuilt from `engram.ErrNotFound`, so it carries no store wording: `forget "x": memory not found` instead of `forget "x": pin "x": memory not found`.
+
+</Callout>
+
+This is not a new milestone. It corrects M2 (auto-linking on write) and the handler validation of `remember` and `forget`, as post-M6 cleanup after `sweep-delete-recheck`. It is a backend change: no new package, no new interface, no change to the domain package, `mock/`, `cmd/`, the schema or the dependencies. No file under `eval/` changes, and the eval cannot move: it drives `mock.MemStore`, never calls `forget` and never sends an invalid `type`. A few decisions are still open; see Open Questions at the bottom.
+
+Literal code in this plan is a proposal, not a spec. An implementer who shows by probe that a block cannot work reports BLOCKED once, with the evidence, and the orchestrator rules.
+
+### What an agent sees
+
+<Table
+  id="agent-view"
+  columns={["Call", "Today", "After"]}
+  rows={[
+    ["remember, a link target is deleted mid-statement", "remember: store unavailable. The memory is stored, supersedes is not applied", "The new id, deduped false, supersedes applied"],
+    ["remember, Link still fails after 3 attempts, or the store is down", "remember: store unavailable", "Unchanged"],
+    ["remember with a 100 000 byte type", "invalid type followed by all 100 000 bytes, quoted", "invalid type followed by the first 32 runes, quoted"],
+    ["remember with type reference", "invalid type reference: want episodic, semantic, or procedural", "Unchanged"],
+    ["forget with an invalid mode", "The whole mode echoed", "The first 32 runes echoed"],
+    ["forget, mode pin, unknown id", "forget missing: pin missing: memory not found", "forget missing: memory not found. errors.Is still matches engram.ErrNotFound"],
+  ]}
+  density="compact"
+/>
+
+### The race (#40)
+
+<Diagram id="link-race" frame="hide" caption="remember on the left lane, the other transaction in the middle, Neo4j on the bottom. Attempt 1 fails, nothing from it survives, and attempt 2 skips the target that is now gone.">
+
+```html
+<div class="diagram-panel" data-rough style="padding:16px">
+  <div class="tl">
+    <div></div>
+    <div class="hd diagram-muted">1</div>
+    <div class="hd diagram-muted">2</div>
+    <div class="hd diagram-muted">3</div>
+    <div class="hd diagram-muted">4</div>
+    <div class="hd diagram-muted">5</div>
+    <div class="lane"><span class="diagram-pill">remember</span></div>
+    <div class="diagram-node">Put(N) commits. Auto-link finds targets G and K at 0.925 or above.</div>
+    <div class="diagram-node">Link(N, G, K) attempt 1: MATCH finds G and K.</div>
+    <div></div>
+    <div class="diagram-node ok">Attempt 2 reruns the same statement. G no longer matches and is skipped. K gets its edge. Link returns nil.</div>
+    <div class="diagram-node ok">Reply: the new id. supersedes applied.</div>
+    <div class="lane"><span class="diagram-pill">Sweep or hard forget</span></div>
+    <div></div>
+    <div></div>
+    <div class="diagram-node">Deletes G. Its lock is held until commit.</div>
+    <div></div>
+    <div></div>
+    <div class="lane"><span class="diagram-pill">Neo4j</span></div>
+    <div></div>
+    <div></div>
+    <div class="diagram-node bad">MERGE waits for G's lock. The delete commits. The attempt fails with Neo.ClientError.Statement.EntityNotFound and rolls back. The driver does not retry a ClientError.</div>
+    <div></div>
+    <div></div>
+  </div>
+  <div class="axis diagram-muted">time</div>
+</div>
+```
+
+```css
+.tl { display: grid; grid-template-columns: 112px repeat(5, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+.hd { font-size: 12px; text-align: center; }
+.lane { display: flex; align-items: center; }
+.tl .diagram-node { font-size: 12px; line-height: 1.35; padding: 8px; }
+.tl .bad { border-color: var(--wf-warn); color: var(--wf-warn); }
+.tl .ok { border-color: var(--wf-ok); color: var(--wf-ok); }
+.axis { margin: 10px 0 0 122px; border-top: 2px solid var(--wf-line); padding-top: 4px; font-size: 12px; }
+```
+
+</Diagram>
+
+Only a statement that creates a relationship fails this way. A `SET` on a row deleted under it is a silent no-op, so `Supersede`, `PropagateReinforce`, `Pin` and `SetForgotten` never raise `EntityNotFound`. `LinkEntities` also creates relationships, but its targets are `:Entity` nodes that no code deletes, and its source is a row just written or just reinforced. It is left alone (design D3).
+
+### Decision for #40: how to make Link survive the race
+
+<Callout id="decision-40" tone="decision">
+
+**Recommended: A, rerun in `(*Store).Link`.** The store already promises that a target that does not exist is silently skipped. A rerun makes a target deleted during the statement behave the same way, in the one place that knows about the Neo4j error. The handler does not change and keeps treating a `Link` error as an outage.
+
+</Callout>
+
+<Table
+  id="options-40"
+  columns={["Option", "What it does", "Why it is or is not recommended"]}
+  rows={[
+    ["A. Bounded rerun in Store.Link (recommended)", "Reruns the unchanged statement while the error is EntityNotFound, at most 3 attempts, no backoff", "Smallest change. The failed attempt rolls back, so nothing survives it. The rerun is idempotent (MERGE plus SET weight). A deleted source still reaches count(a) = 0 and returns engram.ErrNotFound. No new lock"],
+    ["B. Lock-first Link", "Take write locks on the source and every target before the MERGE, as DeleteIfStale does", "Removes the race, but adds a lock order across up to 69 nodes, which can deadlock against the delete and against other writers"],
+    ["C. Best-effort links in the handler", "remember ignores a Link error and answers with the new id", "Also hides a real outage: explicit links would be lost silently while the reply says success. It changes the handler contract"],
+  ]}
+  density="compact"
+/>
+
+**Why A works, with the driver evidence from design.md (D1, D2).**
+
+- **The driver does not already retry it.** `ExecuteQuery` runs a managed write transaction and retries only when `Neo4jError.IsRetriable` is true: a `TransientError` classification, the cluster codes `NotALeader` and `ForbiddenOnReadOnlyDatabase`, or `AuthorizationExpired` (`neo4j-go-driver/v5@v5.28.5`, `neo4j/db/errors.go:149-166`; `neo4j/internal/retry/state.go:86` and `134-148`). `EntityNotFound` is a `ClientError`, so it comes straight back.
+- **The error is classifiable by type and code.** `neo4jdriver.Neo4jError` is the driver's exported alias of `db.Neo4jError` (`neo4j/error.go:44`). `errorutil.WrapError` returns it unchanged except for `TokenExpired` (`neo4j/internal/errorutil/errors.go:82-90`), and `CombineErrors`, which `ExecuteQuery` applies with the session's close error, wraps with `%w` (`errors.go:44-52`). So `errors.As` finds it. No string matching.
+- **The rerun skips the target.** The `MERGE` waits for the target's lock, which the delete holds until it commits. So `EntityNotFound` arrives only after the delete has committed, and the rerun's `MATCH (b)` no longer finds the target. No backoff is needed. This follows from Neo4j's locking, and the race test proves it.
+- **Three attempts.** One delete needs two. The third covers a second target deleted during the rerun. After three, the error is returned and the reply is `remember: store unavailable`, as for any store failure. A cancelled context stops the loop, because its error is not `EntityNotFound`.
+
+### The proposed change
+
+#### Link and its classifier (neo4j/store.go)
+
+<AnnotatedCode
+  id="link-loop"
+  filename="neo4j/store.go (Link, the part that changes; the statement and the result handling are untouched)"
+  language="go"
+  code={"const linkAttempts = 3\n\n// A target deleted after MATCH found it fails the MERGE with EntityNotFound. The failed attempt\n// rolled back; on the rerun the target no longer matches and is skipped.\nvar res *neo4jdriver.EagerResult\nvar err error\nfor range linkAttempts {\n\tres, err = neo4jdriver.ExecuteQuery(ctx, s.driver, q, params, neo4jdriver.EagerResultTransformer)\n\tif !entityNotFound(err) {\n\t\tbreak\n\t}\n}\n\nfunc entityNotFound(err error) bool {\n\tvar ne *neo4jdriver.Neo4jError\n\treturn errors.As(err, &ne) && ne.Code == \"Neo.ClientError.Statement.EntityNotFound\"\n}\n"}
+  annotations={[
+    {
+      lines: "1",
+      label: "Bound",
+      note: "Three attempts in total, no backoff, no sleep.",
+    },
+    {
+      lines: "7-12",
+      label: "Stops on anything else",
+      note: "break on !entityNotFound(err) covers nil and every other error, so a success runs once and an outage is not retried three times.",
+    },
+    {
+      lines: "14-17",
+      label: "Classified once",
+      note: "errors.As to *Neo4jError, then the exact code. A plain error whose text is the code does not match.",
+    },
+  ]}
+/>
+
+After the loop, `Link` handles the result exactly as today: a driver error wrapped as `link %q: %w`, no row or `count(a) = 0` as `engram.ErrNotFound`, otherwise nil. Its doc comment gains one clause: a target deleted while the statement runs is skipped too.
+
+#### The two echoes and the forget not-found (mcp/)
+
+<Diff
+  id="diff-remember-type"
+  filename="mcp/remember.go:155"
+  language="go"
+  mode="unified"
+  before={"return \"\", 0, fmt.Errorf(\"invalid type %q: want episodic, semantic, or procedural\", in.Type)\n"}
+  after={"// %.32q quotes at most 32 runes: type is checked before any length bound.\nreturn \"\", 0, fmt.Errorf(\"invalid type %.32q: want episodic, semantic, or procedural\", in.Type)\n"}
+  annotations={[
+    {
+      side: "after",
+      lines: "2",
+      label: "Runes, not bytes",
+      note: "fmt applies the precision to the input in runes, before quoting. 40 repetitions of 語 give 32 runes, unescaped and valid UTF-8. The worst case is 32 escaped runes, 322 bytes.",
+    },
+  ]}
+/>
+
+<Diff
+  id="diff-forget-mode"
+  filename="mcp/forget.go:59"
+  language="go"
+  mode="unified"
+  before={"return ForgetOutput{}, fmt.Errorf(\"invalid mode %q: want soft, hard, pin, or supersede\", in.Mode)\n"}
+  after={"// %.32q quotes at most 32 runes: mode has no length bound.\nreturn ForgetOutput{}, fmt.Errorf(\"invalid mode %.32q: want soft, hard, pin, or supersede\", in.Mode)\n"}
+/>
+
+<Diff
+  id="diff-forget-notfound"
+  filename="mcp/forget.go:63"
+  language="go"
+  mode="unified"
+  before={"return ForgetOutput{}, fmt.Errorf(\"forget %q: %w\", id, err)\n"}
+  after={"// Built from the sentinel, so the reply never carries the store's wording.\nreturn ForgetOutput{}, fmt.Errorf(\"forget %q: %w\", id, engram.ErrNotFound)\n"}
+  annotations={[
+    {
+      side: "after",
+      lines: "2",
+      label: "Boundary rule",
+      note: "Both stores already build this error from the sentinel, so no driver text leaks today. This keeps the reply safe whatever an adapter wraps. The id stays quoted in full (at most 256 bytes) so the caller sees which id was missing. errors.Is still matches.",
+    },
+  ]}
+/>
+
+The cut is silent, with no ellipsis. Every valid `type` is at most 10 bytes, so a cut value is invalid either way, and 32 runes are enough to recognise it. Rejecting long values with a fixed message before quoting needs a new bound constant and a second message for one field, so it is not taken.
+
+The audit of every other error that crosses the MCP boundary (design D6) found nothing else: the remaining sites carry constant text or no caller input. Errors the MCP SDK raises for a schema mismatch come before any handler runs and are out of scope.
+
+### What remember does after the change
+
+<Table
+  id="link-branches"
+  columns={["Link branch", "Link returns", "Reply and stored state"]}
+  rows={[
+    ["No targets", "nil, no statement run", "Stored, retrievable"],
+    ["All targets exist throughout", "nil", "Stored, one LINKS edge per target"],
+    ["A target absent when the statement starts", "nil", "Stored, linked to the rest"],
+    ["A target deleted during attempt 1", "nil on attempt 2", "The new id; linked to the rest; supersedes applied"],
+    ["Targets deleted during attempts 1, 2 and 3", "the wrapped EntityNotFound", "remember: store unavailable. Stored, no edges, supersedes not applied; a retry dedups onto the stored memory and applies it"],
+    ["The source is deleted mid-statement", "engram.ErrNotFound on the rerun", "remember: store unavailable. Unreachable in practice: the row was just written and nothing else has its id"],
+    ["Any other error (outage, cancelled context)", "the error, no rerun", "remember: store unavailable. Stored without edges"],
+  ]}
+  density="compact"
+/>
+
+### Files touched
+
+<FileTree
+  id="files-production"
+  title="Production"
+  entries={[
+    { path: "neo4j/store.go", change: "modified", note: "Link reruns on EntityNotFound, at most 3 attempts; new entityNotFound classifier; errors import; doc comment gains one clause" },
+    { path: "mcp/remember.go", change: "modified", note: "Line 155: %q becomes %.32q" },
+    { path: "mcp/forget.go", change: "modified", note: "Line 59: %q becomes %.32q. Line 63: wraps engram.ErrNotFound itself" },
+    { path: "CONTRIBUTING.md", change: "modified", note: "One sentence: the new race test is the only guard of Link's rerun, rerun with the other when the Neo4j image changes" },
+  ]}
+/>
+
+<FileTree
+  id="files-tests"
+  title="Tests"
+  entries={[
+    { path: "neo4j/store_test.go", change: "modified", note: "TestEntityNotFound, a unit table that CI runs" },
+    { path: "neo4j/graph_integration_test.go", change: "modified", note: "TestStoreLinkSkipsATargetDeletedMidStatement (integration tag)" },
+    { path: "mcp/remember_test.go", change: "modified", note: "TestDoRememberInvalidTypeEchoCapped" },
+    { path: "mcp/forget_test.go", change: "modified", note: "TestDoForgetInvalidModeEchoCapped, TestDoForgetNotFoundHidesStoreText" },
+  ]}
+/>
+
+No change to the domain package, `mock/` (`MemStore.Link` holds the store mutex and cannot race a delete; `FakeStore.LinkEdgesErr` already scripts a failure), `cmd/`, `sweep/`, `inference/`, the schema or the dependencies. Specs: `write-race-safety` gains two requirements (`Link` skips a target deleted during its statement; `remember` answers with its id when one is) and `tool-error-text` is new.
+
+### Tasks
+
+The order is the adapters (`neo4j`, then `mcp`), then docs, review and verify. The domain package and `mock/` do not change, so there is no layer below the adapters to start from. Every Go task runs under `go test -race`. RED means an assertion fails against the old code, not a compile error.
+
+<Table
+  id="tasks"
+  columns={["#", "Task", "What proves it"]}
+  rows={[
+    ["1.1", "entityNotFound classifier in neo4j/store.go, first as a stub that returns false", "TestEntityNotFound: the code wrapped twice is true; SyntaxError, DeadlockDetected, a plain error whose text is the code, and nil are false. RED is the stub failing the true case"],
+    ["1.2", "Link reruns on EntityNotFound, at most linkAttempts = 3", "TestStoreLinkSkipsATargetDeletedMidStatement, red first against today's Link; then green. TestStoreLink and TestStoreLinkNotFound still pass"],
+    ["2.1", "remember quotes an invalid type with %.32q", "TestDoRememberInvalidTypeEchoCapped: 100 000 ASCII bytes give exactly 32 quoted; 40 x 語 give 32 runes unescaped; reference is unchanged; no embed or store call. TestDoRememberValidation unchanged"],
+    ["2.2", "forget quotes an invalid mode with %.32q", "TestDoForgetInvalidModeEchoCapped, the same three inputs with nuke as the short one; no store operation runs. TestDoForgetValidation unchanged"],
+    ["2.3", "forget wraps engram.ErrNotFound itself", "TestDoForgetNotFoundHidesStoreText: mode pin with the store wording gives exactly forget missing: memory not found; mode hard with a 256-byte id quotes it whole; errors.Is matches. TestDoForgetNotFoundIsLegible and TestDoForgetSoftNotFound unchanged. Dropped if the answer to Open Question 3 is to split it out"],
+    ["3.1", "CONTRIBUTING.md names the new race test", "grep -n TestStoreLinkSkipsATargetDeletedMidStatement CONTRIBUTING.md prints one line"],
+    ["3.2", "No doc quotes the old messages", "grep -rn -E over README.md, CONTRIBUTING.md, docs/demo.md and docs/engram-prd-v1.md prints nothing that quotes invalid type, invalid mode or store unavailable. If it does, update it here"],
+    ["4.1", "reviewer agent, model opus, on the Go diff", "Loop shape, error wrapping, the missing test case, tests against the scenarios in specs/"],
+    ["4.2", "security-auditor agent on mcp/remember.go, mcp/forget.go and Link", "Echo caps, no store text in replies, Link still parameterized, rerun bounded, no new lock"],
+    ["4.3", "Whole-branch review with skeptic agents", "They try to refute each finding, since remember's auto-link is a write path. Every blocking finding resolved before 5.x"],
+    ["5.1", "Build, race tests with coverage, lint, graphify update", "go build ./..., go test -race -coverprofile=cover.out ./..., golangci-lint run ./..."],
+    ["5.2", "Integration against the real stack", "From Git Bash, stack up, schema applied: go test -race -count=1 -tags integration -p 2 -v ./... . No SKIP names unavailable. Rows before, after the runs and after cleanup are counted; rows the runs added are deleted by exact id"],
+    ["5.3", "The eval is untouched", "git diff --stat origin/main -- eval/ cmd/eval/ cmd/eval-locomo/ prints nothing"],
+  ]}
+  density="compact"
+/>
+
+### Test plan
+
+<Callout id="red-first" tone="decision">
+
+**The race test must be red first.** Task 1.2 runs `TestStoreLinkSkipsATargetDeletedMidStatement` against today's `Link` and reports how many rounds fail in each subtest. The issue measured about 60 of 100. Zero failing rounds in either subtest means the test does not reach the race: stop and report. A green run alone does not show that `Link` and the delete overlapped; the red run does.
+
+</Callout>
+
+- **`TestStoreLinkSkipsATargetDeletedMidStatement`** (integration). 100 rounds against `Delete` and 100 against `DeleteIfStale`. Each round has a source S, a target G that is deleted and a target K that stays. `Link(S, [G, K])` is released together with the delete of G, with a 0 to 2 ms head start that alternates sides. Every round: `Link` returns nil and the delete succeeds. Afterwards no G exists, and each S has exactly one `LINKS` edge, to its K. Rows come from `staleRows`, two hours old against a one-hour cutoff, so a running `engramd` never sweeps them, and they are removed by exact id. The test asserts no wall time: each round's 30 s context only stops a hang.
+- **`TestEntityNotFound`** (unit, no build tag). Keeps the classifier in CI, which does not run integration tests.
+- **Echo tests** (unit). A 100 000 byte value, 40 x `語` and a short wrong value, for `type` and for `mode`; each also asserts that no embed or store call ran.
+- **`TestDoForgetNotFoundHidesStoreText`** (unit). The store wording is dropped, `errors.Is` still matches, and a 256-byte id is quoted whole.
+- **No new handler test for the `remember` requirement.** The handler does not change. It is proved by composition: the race test (`Link` returns nil), the existing `TestDoRememberAutoLinkAtThreshold` and `TestDoRememberSupersedesProcedural` (a nil `Link` gives the new id and applies `supersedes`), and `TestDoRememberLinkErrorIsSanitized` with `TestDoRememberRetriedCorrectionIdempotent` (a failing `Link` and the retry that heals it).
+
+### Verification
+
+```bash
+go build ./...
+go test -race -coverprofile=cover.out ./...
+golangci-lint run ./...
+graphify update .
+
+# integration, Git Bash, stack up and schema applied
+docker compose up -d --wait
+docker compose exec -T neo4j cypher-shell < schema/001_init.cypher   # once per fresh volume
+go test -race -count=1 -tags integration -p 2 -v ./...
+
+git diff --stat origin/main -- eval/ cmd/eval/ cmd/eval-locomo/      # must print nothing
+```
+
+`./eval` takes 5 to 6.5 minutes under `-race`. A `SKIP` that names `neo4j unavailable` proves nothing. The eval gate runs in CI, and no figure can move.
+
+### Risks
+
+<Table
+  id="risks"
+  columns={["Risk", "Mitigation"]}
+  rows={[
+    ["Three targets each deleted during a different attempt still fail", "Bounded and rare: it needs three independent deletes, each inside one of three statements a few milliseconds long. The reply is today's remember: store unavailable, and a retry heals it"],
+    ["The integration test is the only proof that the rerun heals the race, and CI does not run it", "TestEntityNotFound keeps the classifier in CI. CONTRIBUTING.md names the race test, to be rerun whenever the Neo4j image changes"],
+    ["A Neo4j upgrade reclassifies EntityNotFound or reports it under another code", "The race test turns red; the classifier test does not. A TransientError reclassification would be retried by the driver anyway"],
+    ["A passing race test does not show that the calls overlapped", "Task 1.2 runs it red against today's Link first"],
+    ["The cut at 32 runes is silent", "Only invalid values are cut, and the message still names the valid set"],
+    ["The forget message changes for an agent that parsed the store's wording", "No tool description, doc or test outside mcp/ quotes it. errors.Is callers are unaffected"],
+  ]}
+  density="compact"
+/>
+
+No data migration and no schema change. Rollback is reverting the PR.
+
+### Out of scope
+
+- A lock-first `Link` (option B) and best-effort links in the handler (option C).
+- `LinkEntities`: nothing deletes its `:Entity` targets, and its source is a row just written or just reinforced.
+- The case where `Link` still fails after its attempts, or the store is down. Today's reply stays, with the content stored without its links. Making that reply truthful is a contract change.
+- Errors the MCP SDK raises for a schema mismatch before a handler runs.
+- Any change to the eval, the dataset, scoring or `eval/baseline.json`, and any new MCP field or tool.
+
+### Open Questions
+
+<QuestionForm
+  id="open-questions"
+  questions={[
+    {
+      id: "approach-40",
+      title: "Which approach for #40?",
+      subtitle: "A reruns in Store.Link. B takes locks first. C makes the handler's links best-effort.",
+      mode: "single",
+      options: [
+        {
+          id: "a-rerun",
+          label: "A: rerun in Store.Link (recommended)",
+          detail: "Smallest change, no new lock, handler untouched. A deleted target is skipped on the rerun.",
+          recommended: true,
+        },
+        {
+          id: "b-lock-first",
+          label: "B: lock-first Link",
+          detail: "Removes the race, but adds a lock order across up to 69 nodes that can deadlock against the delete and other writers.",
+        },
+        {
+          id: "c-best-effort",
+          label: "C: best-effort links in the handler",
+          detail: "Silently loses explicit links during a real outage while the reply says success, and changes the handler contract.",
+        },
+      ],
+      required: true,
+    },
+    {
+      id: "retry-budget",
+      title: "Retry budget for Link",
+      subtitle: "One delete needs two attempts; the third covers a second target deleted during the rerun.",
+      mode: "single",
+      options: [
+        {
+          id: "three-no-backoff",
+          label: "Three attempts, no backoff (recommended)",
+          detail: "The delete has committed by the time the error arrives, so waiting buys nothing.",
+          recommended: true,
+        },
+        {
+          id: "other-number",
+          label: "Another number of attempts, no backoff",
+          detail: "Say which number in the write-in field. A larger bound only helps when more targets are deleted in one statement.",
+        },
+        {
+          id: "with-backoff",
+          label: "Three attempts with a backoff",
+          detail: "Adds a sleep to a path that has already waited for the delete's lock, and a clock dependency to test around.",
+        },
+      ],
+      required: true,
+    },
+    {
+      id: "forget-notfound",
+      title: "Keep the forget not-found rewrite in this PR?",
+      subtitle: "It is a message change found by the #41 audit, not part of #41's own report.",
+      mode: "single",
+      options: [
+        {
+          id: "keep",
+          label: "Keep it in this PR (recommended)",
+          detail: "One line and one test. The boundary rule is the same as for the capped echoes.",
+          recommended: true,
+        },
+        {
+          id: "split",
+          label: "Split it into its own change",
+          detail: "Drops task 2.3 and the second requirement of tool-error-text from this PR.",
+        },
+      ],
+      required: true,
+    },
+    {
+      id: "apply-plan",
+      title: "Apply this plan?",
+      mode: "single",
+      options: [
+        {
+          id: "apply",
+          label: "Apply with my answers above (recommended)",
+          detail: "My answers go into design.md and plan.md first, then work starts with task 1.1.",
+          recommended: true,
+        },
+        {
+          id: "revise",
+          label: "Revise first",
+          detail: "No work starts until the comments are resolved.",
+        },
+      ],
+      required: true,
+    },
+  ]}
+  submitLabel="Send answers"
+/>
