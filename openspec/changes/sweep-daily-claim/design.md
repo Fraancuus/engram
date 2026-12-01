@@ -354,7 +354,7 @@ named, not mysterious (**measured** in the dry run).
   backlog": `PruneCandidates` has no ordering, so rows past grace but above the floor can fill a
   batch; a full batch of survivors stops the drain (`n == 0`) and the rows behind it are not reached,
   and a batch with one decayed row prunes one row per pass. This is unchanged from `main` and out of
-  scope here; a follow-up issue covers it.
+  scope here; follow-up issue #48 covers it.
 - [Shutdown in the middle of a drain] → Fixed in this change: the delete loop and the drain loop
   check `ctx`, a cancelled attempt logs no error, and the rows pruned before it are recorded
   (`TestTickDrainCancelled`). Before the fix a cancel left one Error line per remaining id, up to 500.

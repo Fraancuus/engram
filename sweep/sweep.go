@@ -185,15 +185,15 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 	}
 }
 
-// record stores a completed attempt. An attempt whose first pass returns an error never reaches
-// it; one whose deletes all failed still records, with count 0.
+// record stores a completed attempt. An attempt whose first pass fails with ctx still live never
+// reaches it; one cancelled after its claim was granted, or whose deletes all failed, still records.
 func (s *Sweeper) record(now time.Time, pruned int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stats = engram.SweepStats{LastRunAt: now, LastPruned: pruned, TotalPruned: s.stats.TotalPruned + pruned}
 }
 
-// Stats returns a copy of the stats for completed passes since process start.
+// Stats returns a copy of the stats for recorded attempts since process start.
 func (s *Sweeper) Stats() engram.SweepStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()

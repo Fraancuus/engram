@@ -81,7 +81,7 @@ After a granted claim, the attempt MUST repeat the pass with the same `now` whil
 a full batch and pruned at least one row, at most 24 passes. `Stats()` MUST record the attempt once,
 with the sum of its passes. If the first pass fails, nothing MUST be recorded. If a later pass
 fails, one error-level record MUST be logged and the passes before it MUST be recorded.
-`PruneCandidates` has no order, so a full batch of survivors ends the drain (as on `main`; a follow-up issue).
+`PruneCandidates` has no order, so a full batch of survivors ends the drain (as on `main`; follow-up issue #48).
 
 #### Scenario: Full batches stop at the bound
 - **WHEN** at virtual time T every pass reads a full batch of 2 candidates whose R is just below the floor, and the store returns them again on every read
