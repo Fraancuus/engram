@@ -214,9 +214,9 @@ const (
 )
 ```
 
-- When `<dir>/locomo10.json` is already there and `Load` accepts it, `-fetch` prints its path on
-  stderr, makes no request and exits 0. `-fetch` checks the file with `Load` only, its size and
-  its sha256. The loader self-check of D4 runs in `-embed` and in the run, which use the data,
+- When `<dir>/locomo10.json` is already there and `Verify` accepts it, `-fetch` prints its path on
+  stderr, makes no request and exits 0. `-fetch` checks the file with `Verify` only, its size and
+  its sha256, without parsing it. The loader self-check of D4 runs in `-embed` and in the run, which use the data,
   so a loader defect cannot make `-fetch` download a correct file again.
 - Otherwise `-fetch` requests `dataURL` with a context and an `http.Client` with a two-minute
   timeout. A failed request is an error naming `dataURL` and the cause; any status but 200 is
@@ -285,6 +285,7 @@ type Stats struct {
 	Scored                         int
 	Repaired                       int // evidence ids changed by a rule below that then match a turn
 	Dropped                        int // evidence ids that match no turn
+	DanglingDates                  int // date keys with no session, skipped and counted (D4)
 }
 
 // Load reads the LoCoMo file at path, at most size+1 bytes. It refuses the file unless it is
@@ -336,7 +337,7 @@ Expected on the pinned file: 10 conversations, 272 sessions, 5,882 turns, 1,226 
 1,986 questions, 446 in category 5, 1,540 in categories 1 to 4, 4 without evidence, 1,536
 scored, 2 ids repaired, 3 dropped, 16 date keys with no session skipped. These are the expected `Stats` in `cmd/eval-locomo`. `-embed`
 and the run compare them with what `Load` returned and stop with exit 1 on any difference;
-`-fetch` checks the file with `Load` only, its size and its sha256 (D3). The message says that
+`-fetch` checks the file with `locomo.Verify` only, its size and its sha256, without parsing it (D3). The message says that
 this is a loader defect, that nothing was scored and that nothing should be published, and
 prints both sets of counts. This is a self-check of the loader, not of the result. Per category, the scored questions are 282, 321, 92 and 841; the
 report prints no breakdown by category.
@@ -663,6 +664,7 @@ type pin struct {
 var pinned = pin{url: dataURL, sha256: dataSHA256, size: dataSize, want: locomo.Stats{
 	Conversations: 10, Sessions: 272, Turns: 5882, Captioned: 1226, Questions: 1986,
 	Category5: 446, Category1To4: 1540, NoEvidence: 4, Scored: 1536, Repaired: 2, Dropped: 3,
+	DanglingDates: 16,
 }}
 
 func main() {
@@ -734,7 +736,7 @@ the default through `t.Setenv` of the variable `os.UserCacheDir` reads on the te
 |---|---|---|
 | `TestLoadRefusesWrongSHA` | `locomo_test.go` | An all-zero hash, one changed byte and one byte over the size are refused before parsing; the error names the path, the expected hash and `-fetch`; no conversation is returned. |
 | `TestLoadContent` | `locomo_test.go` | The content string with and without a caption. |
-| `TestLoadSessionsAndDates` | `locomo_test.go` | UTC dates; sessions sorted by time; a session without a date, a date without a session, a bad date and a repeated `dia_id` are each an error naming the conversation and the key. |
+| `TestLoadSessionsAndDates` | `locomo_test.go` | UTC dates; sessions sorted by time; a session without a date, a bad date and a repeated `dia_id` are each an error naming the conversation and the key; a date key with no session is skipped and counted in `Stats.DanglingDates`. |
 | `TestNormaliseEvidence` | `locomo_test.go` | Each split, repair and drop, and their counts. |
 | `TestLoadSkipsAndCounts` | `locomo_test.go` | Category 5 and no-evidence questions skipped; `Stats` equal the hand count. |
 | `TestTexts`, `TestEmbedOnePerCall`, `TestCacheRoundTrip` | `locomo_test.go` | Distinct sorted texts; one call per text, in order, with a progress line after the last; a wrong width refused by index; write then read gives the same cache, keyed by sha256, and the file holds none of the texts. |

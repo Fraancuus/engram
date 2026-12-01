@@ -68,9 +68,7 @@ the question's index instead.
 ### Requirement: Every run verifies the data file
 `locomo.Load(path, wantSHA, size)` MUST read at most `size + 1` bytes, MUST hash and parse the same
 bytes, and MUST refuse a file over `size` bytes or with another sha256 before parsing, with an error
-naming the path, the expected sha256 and `go run ./cmd/eval-locomo -fetch`. `-fetch`, `-embed`
-and a run MUST each call it with the pinned sha256 and size. `-fetch` MUST check the file with
-`Load` only, its size and its sha256; the loader self-check runs in `-embed` and in a run.
+naming the path, the expected sha256 and `go run ./cmd/eval-locomo -fetch`. `-embed` and a run MUST call it with the pinned sha256 and size. `-fetch` MUST check a file with `locomo.Verify`: size and sha256 only, no parse. The self-check runs in `-embed` and a run.
 
 #### Scenario: Edited file
 - **WHEN** one byte of the fixture is changed and `Load` is called with the fixture's original sha256 and size
