@@ -6,10 +6,12 @@ the change `sweep-on-start`, each of them sweeps one minute after it starts. Fra
 processes to take turns: the first one of the day sweeps, the others do not. The time of the last
 sweep is kept in Neo4j, in a place for operational state.
 
-**This change builds on `sweep-on-start`.** That change gives `Run` its first delay and has to be
-merged and archived first. Design, specs, tasks and the plan for this change are written after
-that, against the code and the `sweep-schedule` spec it leaves behind. This brainstorm records the
-direction and the evidence gathered on 2026-11-15.
+**This change builds on `sweep-on-start`.** That change gives `Run` its first delay. It is merged
+and archived (`openspec/changes/archive/2026-11-15-sweep-on-start/`), and so is
+`sweep-delete-recheck` (#39), which made `sweep.Pruner` `PruneCandidates` plus `DeleteIfStale`
+and added two requirements to `openspec/specs/sweep-schedule/spec.md`. Design, specs, tasks and the
+plan were written on 2026-12-01 against that code and spec. This brainstorm records the direction
+and the evidence gathered on 2026-11-15; where it is no longer true it is corrected in place.
 
 **The design.**
 
@@ -31,7 +33,7 @@ direction and the evidence gathered on 2026-11-15.
   calls `store.ClaimRun(ctx, "sweep", now, sweepWindow)`.
 - **`memory_stats`.** No change. The sweep block stays per process and in memory, and never reads
   `:OpsState`. `sweep-on-start` already words the description so it stays true: null and 0 say
-  nothing about the store.
+  nothing about the store (`mcp/server.go:149`).
 
 **The claim statement, proved on the live Neo4j.**
 
@@ -59,6 +61,11 @@ create their own node. The sequential checks also passed: first claim true, seco
 same window false, a claim exactly at the boundary true, a claim after the window true. No
 deadlock, transient error or driver retry was seen.
 
+Correction, 2026-12-01: `SET o.lock = true` leaves a `lock` property on the node. The design uses
+the form of `DeleteIfStale` (#39) instead, `SET o.claim_lock = true` then `REMOVE o.claim_lock`,
+which leaves only `key` and `last_run_at`. The probe was redone on Neo4j 5.26.27 with 20 and 50
+callers, 50 rounds per cell, and the result above still holds (design D2).
+
 ## Alternatives Considered
 
 ### Alternative A: A third method on `sweep.Pruner`
@@ -66,7 +73,7 @@ deadlock, transient error or driver retry was seen.
 - **Approach**: `Pruner` gains `ClaimRun`, and `tick` calls it on the store it already holds.
 - **Pros**: no new parameter on `Run`; the store is already there.
 - **Cons**:
-  - `mock.MemStore`, `mock.FakeStore` and the test `panicPruner` must implement a claim that
+  - `mock.MemStore`, `mock.FakeStore` and the test `panicPruner` (`sweep/sweep_test.go:166`) must implement a claim that
     `SweepOnce` never calls, and `SweepOnce` is the only path the eval runs.
   - It edits `mock/`, which the eval links, for a capability the eval does not use.
 - **Why not chosen**: it widens an interface for all its implementers to serve one caller.
@@ -93,10 +100,10 @@ deadlock, transient error or driver retry was seen.
 
 ### Alternative D: No gate
 
-- **Approach**: leave `sweep-on-start` as it is. Each process sweeps once a minute after it
-  starts.
+- **Approach**: leave `sweep-on-start` as it is. Each process sweeps one minute after it
+  starts, then hourly.
 - **Pros**: no schema, no store method, no shared state. An extra pass costs milliseconds, and
-  overlapping passes are safe.
+  overlapping passes are safe: since #39 each delete re-checks its row under the row lock.
 - **Cons**: several sessions a day mean several passes a day.
 - **Why not chosen**: Franco decided he wants one sweep a day for the whole store, with the state
   in Neo4j.
@@ -145,7 +152,8 @@ nothing under `mock/` or `eval/` is edited.
    under the panic recovery `tick` already has.
 5. `sweepInterval` stays one hour. `sweepWindow` is 24 hours.
 6. The constraint goes into `schema/001_init.cypher`. `engramd` does not check for it. Without
-   it, the first concurrent claim on a volume can create two nodes; the adapter treats any
+   it, the first concurrent claim on a volume creates one node per simultaneous caller, and each
+   of them is granted (measured 2026-12-01: 20 of 20 and 50 of 50 callers); the adapter treats any
    returned claim as true and never assumes a single record.
 7. `memory_stats` does not read `:OpsState`. Persisting or surfacing sweep stats store-wide is a
    different change, and it was out of scope in M6 for the same reason.
@@ -166,3 +174,16 @@ nothing under `mock/` or `eval/` is edited.
    in no set order, so a backlog above 500 takes several days, and rows above the floor can
    crowd out rows below it. Recommended: fix the cap in its own change before or after this one,
    not inside it.
+
+## Updates on 2026-12-01
+
+The design (`design.md`) keeps the direction above and revises four points, each with its reason
+there:
+- Open question 4 is answered differently: the throughput this change removes is restored inside
+  it, by repeating the pass within a granted run (design D7, Open Question 1). Ordering and paging
+  `PruneCandidates` stay their own change.
+- Key decision 4: a denied claim logs nothing. `engramd` logs at Info and has no debug switch, so a
+  debug line would never be seen (design D5).
+- Key decision 3: the claim has a named type, `sweep.Claim` (design D4).
+- Key decision 6: the constraint closes the first-claim race only; the binary works without it
+  (design D10).
