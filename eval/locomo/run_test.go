@@ -225,6 +225,19 @@ func checkWriteBranches(t *testing.T, name string, rp replayed, at time.Time) {
 	if len(a.own) != 2 || a.own["D1:1"] == "" || a.own["D1:3"] == "" || a.merged["D1:2"] != a.own["D1:1"] {
 		t.Fatalf("%s: own %v, merged %v; want D1:1 and D1:3 own, D1:2 merged into D1:1", name, a.own, a.merged)
 	}
+	checkOwnMemories(t, name, a, at)
+	if m, _ := a.store.Snapshot(engram.MemoryID(a.own["D1:1"])); m.Content != "turn D1:1" {
+		t.Errorf("%s: merge target content = %q, want it unchanged", name, m.Content)
+	}
+	if first(rp.ids[0]) != a.own["D1:1"] || first(rp.ids[1]) != a.own["D1:3"] || first(rp.ids[2]) != a.own["D1:1"] {
+		t.Errorf("%s: first results %v, want D1:1's, D1:3's, then D1:1's memory for the merged text", name, rp.ids)
+	}
+}
+
+// checkOwnMemories checks each memory a turn got of its own: created and last accessed at at,
+// episodic in conv-a, and not holding the merged turn's content.
+func checkOwnMemories(t *testing.T, name string, a *arm, at time.Time) {
+	t.Helper()
 	for _, id := range a.own {
 		m, ok := a.store.Snapshot(engram.MemoryID(id))
 		if !ok {
@@ -237,12 +250,6 @@ func checkWriteBranches(t *testing.T, name string, rp replayed, at time.Time) {
 		if m.Content == "turn D1:2" {
 			t.Errorf("%s: memory %s holds the merged turn's content", name, id)
 		}
-	}
-	if m, _ := a.store.Snapshot(engram.MemoryID(a.own["D1:1"])); m.Content != "turn D1:1" {
-		t.Errorf("%s: merge target content = %q, want it unchanged", name, m.Content)
-	}
-	if first(rp.ids[0]) != a.own["D1:1"] || first(rp.ids[1]) != a.own["D1:3"] || first(rp.ids[2]) != a.own["D1:1"] {
-		t.Errorf("%s: first results %v, want D1:1's, D1:3's, then D1:1's memory for the merged text", name, rp.ids)
 	}
 }
 
