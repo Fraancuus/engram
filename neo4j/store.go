@@ -248,7 +248,7 @@ RETURN count(m) AS c`
 // Link creates weighted [:LINKS] edges from `from` to each target, idempotently (MERGE).
 // A target that does not exist, including one deleted while the statement runs, is silently
 // skipped, and self-links are refused; an empty list is a no-op. A deleted source returns
-// engram.ErrNotFound. The statement reruns on EntityNotFound, at most len(links)+2 times.
+// engram.ErrNotFound. The statement runs at most len(links)+2 times: it reruns only on EntityNotFound.
 func (s *Store) Link(ctx context.Context, from engram.MemoryID, links []engram.Link) error {
 	if len(links) == 0 {
 		return nil

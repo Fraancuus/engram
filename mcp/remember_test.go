@@ -1138,7 +1138,7 @@ func TestDoRememberInvalidTypeEchoCapped(t *testing.T) {
 		{"long ascii", strings.Repeat("x", maxContentBytes), `"` + strings.Repeat("x", 32) + `"`},
 		{"multi-byte", strings.Repeat("語", 40), `"` + strings.Repeat("語", 32) + `"`},
 		{"short wrong value", "reference", `"reference"`},
-		{"invalid bytes", strings.Repeat("ÿ", 40), `"` + strings.Repeat(`ÿ`, 32) + `"`},
+		{"invalid bytes", strings.Repeat("\xff", 40), `"` + strings.Repeat(`\xff`, 32) + `"`},
 		{"bidi override", "a\u202eb", `"a\u202eb"`},
 	}
 	for _, tt := range tests {

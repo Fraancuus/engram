@@ -10,7 +10,7 @@ localOnly: true
 
 **Today (#40).** `remember` stores the memory, then links it to similar ones. If one of those link targets is deleted by the sweep or a hard `forget` while the link statement runs, Neo4j fails the statement with `EntityNotFound`. The agent is told `remember: store unavailable`, although the memory is stored. `supersedes` is not applied, and an agent that does not retry believes the write failed. The issue measured this in about 60 of 100 overlapping rounds.
 
-**After.** `(*Store).Link` reruns its unchanged statement on that one error, at most 3 attempts. The deleted target no longer matches on the rerun and is skipped, as a target that was already gone is today. `remember` answers with the new id.
+**After.** `(*Store).Link` reruns its unchanged statement on that one error, at most the number of link targets plus two runs, no backoff. The deleted target no longer matches on the rerun and is skipped, as a target that was already gone is today. `remember` answers with the new id.
 
 **Today (#41).** An invalid `type` (`remember`) or `mode` (`forget`) is quoted back in full, however long. **After.** Both quote at most 32 runes, and a short wrong value reads exactly as before. The `forget` not-found reply is rebuilt from `engram.ErrNotFound`, so it carries no store wording: `forget "x": memory not found` instead of `forget "x": pin "x": memory not found`.
 
@@ -27,7 +27,7 @@ Literal code in this plan is a proposal, not a spec. An implementer who shows by
   columns={["Call", "Today", "After"]}
   rows={[
     ["remember, a link target is deleted mid-statement", "remember: store unavailable. The memory is stored, supersedes is not applied", "The new id, deduped false, supersedes applied"],
-    ["remember, Link still fails after 3 attempts, or the store is down", "remember: store unavailable", "Unchanged"],
+    ["remember, Link still fails after its runs, or the store is down", "remember: store unavailable", "Unchanged"],
     ["remember with a 100 000 byte type", "invalid type followed by all 100 000 bytes, quoted", "invalid type followed by the first 32 runes, quoted"],
     ["remember with type reference", "invalid type reference: want episodic, semantic, or procedural", "Unchanged"],
     ["forget with an invalid mode", "The whole mode echoed", "The first 32 runes echoed"],
@@ -98,7 +98,7 @@ Only a statement that creates a relationship fails this way. A `SET` on a row de
   id="options-40"
   columns={["Option", "What it does", "Why it is or is not recommended"]}
   rows={[
-    ["A. Bounded rerun in Store.Link (recommended)", "Reruns the unchanged statement while the error is EntityNotFound, at most 3 attempts, no backoff", "Smallest change. The failed attempt rolls back, so nothing survives it. The rerun is idempotent (MERGE plus SET weight). A deleted source still reaches count(a) = 0 and returns engram.ErrNotFound. No new lock"],
+    ["A. Bounded rerun in Store.Link (recommended)", "Reruns the unchanged statement while the error is EntityNotFound, at most the number of link targets plus two runs, no backoff", "Smallest change. The failed attempt rolls back, so nothing survives it. The rerun is idempotent (MERGE plus SET weight). A deleted source still reaches count(a) = 0 and returns engram.ErrNotFound. No new lock"],
     ["B. Lock-first Link", "Take write locks on the source and every target before the MERGE, as DeleteIfStale does", "Removes the race, but adds a lock order across up to 69 nodes, which can deadlock against the delete and against other writers"],
     ["C. Best-effort links in the handler", "remember ignores a Link error and answers with the new id", "Also hides a real outage: explicit links would be lost silently while the reply says success. It changes the handler contract"],
   ]}
@@ -110,7 +110,7 @@ Only a statement that creates a relationship fails this way. A `SET` on a row de
 - **The driver does not already retry it.** `ExecuteQuery` runs a managed write transaction and retries only when `Neo4jError.IsRetriable` is true: a `TransientError` classification, the cluster codes `NotALeader` and `ForbiddenOnReadOnlyDatabase`, or `AuthorizationExpired` (`neo4j-go-driver/v5@v5.28.5`, `neo4j/db/errors.go:149-166`; `neo4j/internal/retry/state.go:86` and `134-148`). `EntityNotFound` is a `ClientError`, so it comes straight back.
 - **The error is classifiable by type and code.** `neo4jdriver.Neo4jError` is the driver's exported alias of `db.Neo4jError` (`neo4j/error.go:44`). `errorutil.WrapError` returns it unchanged except for `TokenExpired` (`neo4j/internal/errorutil/errors.go:82-90`), and `CombineErrors`, which `ExecuteQuery` applies with the session's close error, wraps with `%w` (`errors.go:44-52`). So `errors.As` finds it. No string matching.
 - **The rerun skips the target.** The `MERGE` waits for the target's lock, which the delete holds until it commits. So `EntityNotFound` arrives only after the delete has committed, and the rerun's `MATCH (b)` no longer finds the target. No backoff is needed. This follows from Neo4j's locking, and the race test proves it.
-- **Three attempts.** One delete needs two. The third covers a second target deleted during the rerun. After three, the error is returned and the reply is `remember: store unavailable`, as for any store failure. A cancelled context stops the loop, because its error is not `EntityNotFound`.
+- **At most the number of link targets plus two runs, no backoff.** Each `EntityNotFound` means one matched node was deleted and committed, and a deleted node cannot match again, so the loop ends within the source plus every target, plus one clean run. This replaced a fixed three after the branch review (design.md D1). After the last run, the error is returned and the reply is `remember: store unavailable`, as for any store failure. A cancelled context stops the loop, because its error is not `EntityNotFound`.
 
 ### The proposed change
 
@@ -125,12 +125,12 @@ Only a statement that creates a relationship fails this way. A `SET` on a row de
     {
       lines: "1",
       label: "Bound",
-      note: "Three attempts in total, no backoff, no sleep.",
+      note: "At most len(links)+2 runs in all, no backoff, no sleep.",
     },
     {
       lines: "7-12",
       label: "Stops on anything else",
-      note: "break on !entityNotFound(err) covers nil and every other error, so a success runs once and an outage is not retried three times.",
+      note: "break on !entityNotFound(err) covers nil and every other error, so a success runs once and an outage is not retried.",
     },
     {
       lines: "14-17",
@@ -214,7 +214,7 @@ The audit of every other error that crosses the MCP boundary (design D6) found n
   id="files-production"
   title="Production"
   entries={[
-    { path: "neo4j/store.go", change: "modified", note: "Link reruns on EntityNotFound, at most 3 attempts; new entityNotFound classifier; errors import; doc comment gains one clause" },
+    { path: "neo4j/store.go", change: "modified", note: "Link reruns on EntityNotFound, at most len(links)+2 runs; new entityNotFound classifier; errors import; doc comment gains one clause" },
     { path: "mcp/remember.go", change: "modified", note: "Line 155: %q becomes %.32q" },
     { path: "mcp/forget.go", change: "modified", note: "Line 59: %q becomes %.32q. Line 63: wraps engram.ErrNotFound itself" },
     { path: "CONTRIBUTING.md", change: "modified", note: "One sentence: the new race test is the only guard of Link's rerun, rerun with the other when the Neo4j image changes" },
@@ -297,7 +297,7 @@ git diff --stat origin/main -- eval/ cmd/eval/ cmd/eval-locomo/      # must prin
   id="risks"
   columns={["Risk", "Mitigation"]}
   rows={[
-    ["Three targets each deleted during a different attempt still fail", "Bounded and rare: it needs three independent deletes, each inside one of three statements a few milliseconds long. The reply is today's remember: store unavailable, and a retry heals it"],
+    ["A pass that deletes more targets than Link has runs still fails", "Cannot happen with the bound of targets plus two: each failed run consumes one deleted node. Any other repeated failure returns today's remember: store unavailable, and a retry heals it"],
     ["The integration test is the only proof that the rerun heals the race, and CI does not run it", "TestEntityNotFound keeps the classifier in CI. CONTRIBUTING.md names the race test, to be rerun whenever the Neo4j image changes"],
     ["A Neo4j upgrade reclassifies EntityNotFound or reports it under another code", "The race test turns red; the classifier test does not. A TransientError reclassification would be retried by the driver anyway"],
     ["A passing race test does not show that the calls overlapped", "Task 1.2 runs it red against today's Link first"],
@@ -318,6 +318,8 @@ No data migration and no schema change. Rollback is reverting the PR.
 - Any change to the eval, the dataset, scoring or `eval/baseline.json`, and any new MCP field or tool.
 
 ### Open Questions
+
+**Answered by Franco on 2026-12-01.** Approach: A, the bounded rerun in `Store.Link`. Retry budget: three attempts, no backoff, later replaced by the targets-plus-two bound after the branch review (see design.md D1 and Open Question 2). Forget not-found rewrite: keep it in this PR. Apply: yes, with these answers. The form below is the question as asked.
 
 <QuestionForm
   id="open-questions"
@@ -350,12 +352,12 @@ No data migration and no schema change. Rollback is reverting the PR.
     {
       id: "retry-budget",
       title: "Retry budget for Link",
-      subtitle: "One delete needs two attempts; the third covers a second target deleted during the rerun.",
+      subtitle: "Franco chose three attempts; the branch review replaced that with the targets-plus-two bound.",
       mode: "single",
       options: [
         {
           id: "three-no-backoff",
-          label: "Three attempts, no backoff (recommended)",
+          label: "At most targets plus two runs, no backoff (recommended)",
           detail: "The delete has committed by the time the error arrives, so waiting buys nothing.",
           recommended: true,
         },
@@ -366,7 +368,7 @@ No data migration and no schema change. Rollback is reverting the PR.
         },
         {
           id: "with-backoff",
-          label: "Three attempts with a backoff",
+          label: "A bounded number of runs with a backoff",
           detail: "Adds a sleep to a path that has already waited for the delete's lock, and a clock dependency to test around.",
         },
       ],

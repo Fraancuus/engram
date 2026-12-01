@@ -80,8 +80,10 @@ changes. A passing run shows that both orders happened, not that the calls overl
 image change also check once that the test fails with the `SET m.sweep_check = true` and
 `REMOVE m.sweep_check` lines taken out of `DeleteIfStale`, then restore them.
 
-`TestStoreLinkSkipsATargetDeletedMidStatement` in `neo4j/` is the only guard of `Link`'s rerun on
-`EntityNotFound`, and is rerun with it whenever the Neo4j image changes.
+`TestStoreLinkSkipsATargetDeletedMidStatement` in `neo4j/` guards `Link`'s rerun on
+`EntityNotFound` itself. `TestStoreLinkHealsASweepPass` guards its bound: it is the one that fails
+at a fixed three attempts. Both are integration tests, so rerun them with any change to `Link` and
+whenever the Neo4j image changes.
 
 ## Before you push
 
