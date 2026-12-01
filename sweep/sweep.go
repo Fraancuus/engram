@@ -92,6 +92,9 @@ func (s *Sweeper) pass(ctx context.Context, now time.Time) (pruned, read int, er
 		return 0, 0, fmt.Errorf("sweep candidates: %w", err)
 	}
 	for _, m := range cands {
+		if err := ctx.Err(); err != nil {
+			return pruned, len(cands), fmt.Errorf("sweep delete: %w", err)
+		}
 		if m.Pinned {
 			continue
 		}
@@ -157,15 +160,21 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 	}
 	total := 0
 	for i := range maxPassesPerRun {
+		if ctx.Err() != nil {
+			break // shutting down: keep what the earlier passes pruned
+		}
 		n, read, err := s.pass(ctx, now)
+		total += n
 		if err != nil {
+			if ctx.Err() != nil {
+				break // cancellation is not a failure; record what was pruned
+			}
 			s.log.Error("sweep failed", "err", err, "pass", i+1)
 			if i == 0 {
 				return
 			}
 			break // keep what the earlier passes pruned
 		}
-		total += n
 		if read < s.batch || n == 0 {
 			break
 		}

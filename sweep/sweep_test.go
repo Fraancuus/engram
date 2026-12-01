@@ -669,3 +669,69 @@ func TestTickDrain(t *testing.T) {
 		})
 	}
 }
+
+// cancelPruner cancels its context right after delete number cancelAt, and, like the real store,
+// fails any delete or read it is handed a cancelled context for.
+type cancelPruner struct {
+	*mock.FakeStore
+	cancel   context.CancelFunc
+	cancelAt int
+	deletes  int
+	reads    int
+}
+
+func (c *cancelPruner) PruneCandidates(ctx context.Context, before time.Time, limit int) ([]engram.Memory, error) {
+	c.reads++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.FakeStore.PruneCandidates(ctx, before, limit)
+}
+
+func (c *cancelPruner) DeleteIfStale(ctx context.Context, id engram.MemoryID, before time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		c.deletes++
+		return false, err
+	}
+	c.deletes++
+	if c.deletes == c.cancelAt {
+		c.cancel()
+	}
+	return c.FakeStore.DeleteIfStale(ctx, id, before)
+}
+
+func TestTickDrainCancelled(t *testing.T) {
+	t.Parallel()
+	// Batch of 5, so pass 1 deletes 5 and pass 2 is cut after its 3rd delete (the 8th overall).
+	// Cancelling at delete 5 puts the cancel between the passes.
+	for _, tc := range []struct {
+		name       string
+		cancelAt   int
+		wantDelete int
+		wantReads  int
+	}{
+		{"mid pass 2", 8, 8, 2},
+		{"between passes", 5, 5, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var logs bytes.Buffer
+			cands := []engram.Memory{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "e"}}
+			p := &cancelPruner{FakeStore: &mock.FakeStore{PruneCands: cands}, cancel: cancel, cancelAt: tc.cancelAt}
+			s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
+			s.tick(ctx, (&claimRec{granted: true}).claim)
+			if p.deletes != tc.wantDelete || p.reads != tc.wantReads {
+				t.Errorf("deletes = %d, reads = %d; want %d and %d", p.deletes, p.reads, tc.wantDelete, tc.wantReads)
+			}
+			want := engram.SweepStats{LastRunAt: statsT0, LastPruned: tc.wantDelete, TotalPruned: tc.wantDelete}
+			if got := s.Stats(); got != want {
+				t.Errorf("Stats() = %+v, want %+v", got, want)
+			}
+			if n := strings.Count(logs.String(), "level=ERROR"); n != 0 {
+				t.Errorf("%d error records for a cancellation, want 0:\n%s", n, logs.String())
+			}
+		})
+	}
+}

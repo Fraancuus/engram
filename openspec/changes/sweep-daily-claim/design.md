@@ -350,8 +350,21 @@ named, not mysterious (**measured** in the dry run).
   one short statement on one row, and recall does not wait for the sweep. The bound keeps the run
   within what a process up all day already did.
 - [Rows above the floor can fill every 500-row read, so nothing is pruned] → Pre-existing and
-  unchanged (D7). Its own change: ordering or paging `PruneCandidates`.
+  unchanged (D7). Its own change: ordering or paging `PruneCandidates`. Measured caveat on "drains a
+  backlog": `PruneCandidates` has no ordering, so rows past grace but above the floor can fill a
+  batch; a full batch of survivors stops the drain (`n == 0`) and the rows behind it are not reached,
+  and a batch with one decayed row prunes one row per pass. This is unchanged from `main` and out of
+  scope here; a follow-up issue covers it.
+- [Shutdown in the middle of a drain] → Fixed in this change: the delete loop and the drain loop
+  check `ctx`, a cancelled attempt logs no error, and the rows pruned before it are recorded
+  (`TestTickDrainCancelled`). Before the fix a cancel left one Error line per remaining id, up to 500.
 - [Most sessions now show a null sweep block] → Documented (D9); the description already says so.
+
+Review records. Architect: sound. Reviewer and security: nothing blocking. Skeptic: no claim
+refuted, two weakened (the survivor caveat above; cancellation, fixed here). Measured: the exclusive
+claim had 0 bad rounds over 30 + 30 rounds with 24 separate drivers; the boundary is denied at
+`t0+window-1ns` and granted at `t0+window`; 500 `DeleteIfStale` calls took 3.46 s, so a 24-pass
+drain is about 83 s or more; eval `--ci` equals `main` apart from p50/p95.
 
 ## Migration Plan
 

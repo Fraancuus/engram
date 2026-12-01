@@ -81,6 +81,7 @@ After a granted claim, the attempt MUST repeat the pass with the same `now` whil
 a full batch and pruned at least one row, at most 24 passes. `Stats()` MUST record the attempt once,
 with the sum of its passes. If the first pass fails, nothing MUST be recorded. If a later pass
 fails, one error-level record MUST be logged and the passes before it MUST be recorded.
+`PruneCandidates` has no order, so a full batch of survivors ends the drain (as on `main`; a follow-up issue).
 
 #### Scenario: Full batches stop at the bound
 - **WHEN** at virtual time T every pass reads a full batch of 2 candidates whose R is just below the floor, and the store returns them again on every read
@@ -97,3 +98,12 @@ fails, one error-level record MUST be logged and the passes before it MUST be re
 #### Scenario: A later pass fails
 - **WHEN** with a batch of 2 the first pass prunes 2 rows and the second pass fails
 - **THEN** the attempt runs two passes, records `LastPruned` 2, and logs exactly one error-level record
+
+### Requirement: Cancellation ends an attempt quietly
+When `ctx` is cancelled during an attempt, the attempt MUST start no further delete and no further
+pass, MUST NOT log an error-level record for the cancellation, and MUST record the rows pruned
+before it. A store error with `ctx` still live MUST still be logged once.
+
+#### Scenario: Cancelled inside a drain
+- **WHEN** with a batch of 5 the context is cancelled after the third delete of the second pass
+- **THEN** exactly 8 deletes were made, the attempt runs 2 passes, records `LastPruned` 8, and logs no error-level record
