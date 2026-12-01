@@ -12,7 +12,7 @@
 - **Base branch**: `main`
 - **Final state**: `pr-open`
 - **PR URL**: https://github.com/Fraancuus/engram/pull/47
-- **PR title**: `fix: remember and forget error hardening`
+- **PR title**: `fix: remember survives a link target deleted mid-statement; cap echoed input`
 - **Closes**: #40 and #41
 - **Pushed**: 2026-12-01, with `git push -u origin feat/remember-error-hardening`.
 - **Merge**: not merged. Franco merges.
