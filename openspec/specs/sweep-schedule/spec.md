@@ -6,11 +6,11 @@ When the decay sweep runs its passes (a first delay, then the interval), where e
 ## Requirements
 
 ### Requirement: First pass after the first delay
-`Sweeper.Run(ctx, firstDelay, claim)` MUST make its first attempt once `firstDelay` has elapsed,
-then one per interval. An attempt runs a pass only when `claim` grants it; a nil `claim` always
-grants. A zero `firstDelay` MUST attempt at once. `Run` MUST return when `ctx` is cancelled, while
+`Sweeper.Run(ctx, firstDelay, claim, save)` MUST make its first attempt once `firstDelay` has elapsed,
+then one per interval. A pass runs only when `claim` grants it; a nil `claim` always
+grants and starts at the front. A zero `firstDelay` MUST attempt at once. `Run` MUST return when `ctx` is cancelled, while
 waiting for the first delay or a tick. `cmd/engramd` MUST use a first delay of one minute, an
-interval of one hour and a window of 24 hours, and MUST name all three in its startup log line.
+interval of one hour and a window of 24 hours, and MUST name all three in its startup log.
 
 #### Scenario: Delay boundary at fixed virtual time
 - **WHEN** `Run` starts at virtual schedule time S with a first delay of one minute, an interval of one hour and a nil claim
@@ -162,7 +162,7 @@ before it. A store error with `ctx` still live MUST still be logged once.
 - **THEN** exactly 8 deletes were made, the attempt runs 2 passes, records `LastPruned` 8, and logs no error-level record
 
 ### Requirement: A granted attempt walks the backlog page by page
-After a granted claim, the attempt MUST read candidates a page per pass with the same `now`, each page starting after the last id of the one before, until a page is shorter than the batch or 24 passes have run. A page that prunes nothing MUST NOT end the walk. An attempt that stops at the bound MUST leave its cursor for the next granted attempt; one that reaches a short page MUST reset it. `Stats()` MUST record the attempt once; a failed first pass records nothing.
+After a granted claim, the attempt MUST read candidates a page per pass with the same `now`, each page starting after the last id of the one before, until a page is shorter than the batch or 24 passes have run. A page that prunes nothing MUST NOT end the walk. Its cursor is stored as in "The cursor travels through the claim and save". `Stats()` MUST record the attempt once; a failed first pass records nothing.
 
 #### Scenario: Full pages stop at the bound
 - **WHEN** at virtual time T every page holds a full batch of 2 candidates whose R is just below the floor, and the store ignores the cursor
@@ -194,16 +194,31 @@ After a granted claim, the attempt MUST read candidates a page per pass with the
 
 #### Scenario: A backlog deeper than the bound
 - **WHEN** with a batch of 10 there are 300 candidates below the floor and two attempts are granted in turn
-- **THEN** the first runs 24 passes and prunes 240, and the second resumes after the last id the first read, runs 7 passes, prunes 60 and resets the cursor
+- **THEN** the first runs 24 passes, prunes 240 and saves the last id it read, and the second starts after it, runs 7 passes, prunes 60 and saves empty
 
 #### Scenario: More than 24 pages of survivors ahead
-- **WHEN** with a batch of 10 the first 300 candidates by id have R above the floor, followed by 100 below it, and two attempts are granted in turn
-- **THEN** the first runs 24 passes and prunes 0, and the second resumes after the 240th id, prunes 100 and leaves the 300 survivors
+- **WHEN** with a batch of 10 the first 300 candidates by id have R above the floor, followed by 100 below it, and two attempts are granted in turn, the second by a new `Sweeper` over the same claim and save
+- **THEN** the first runs 24 passes and prunes 0, and the second starts after the 240th id, prunes 100 and leaves the 300 survivors
 
 #### Scenario: A reset cursor starts at the front
-- **WHEN** an attempt has reached a short page and a further attempt is granted
+- **WHEN** an attempt has reached a short page and saved empty, and a further attempt is granted
 - **THEN** its first read has an empty cursor
 
 #### Scenario: A later pass fails
 - **WHEN** with a batch of 2 the first pass prunes 2 rows and the second pass fails
 - **THEN** the attempt runs two passes, records `LastPruned` 2, and logs exactly one error-level record
+
+### Requirement: The cursor travels through the claim and save
+A granted attempt MUST start after the cursor its claim returned. An attempt that stops at the bound MUST give `save` the last id it reached; one that reaches a short page MUST give it empty. A failed `save` MUST be logged once at error level and MUST NOT fail the attempt or change what `Stats()` records. A cancelled attempt MUST NOT call `save`. With a nil `claim` or `save` nothing is stored. `Sweeper` MUST keep no cursor itself.
+
+#### Scenario: A nil claim starts at the front
+- **WHEN** attempts run with a nil claim and a backlog deeper than the bound
+- **THEN** every attempt starts with an empty cursor and `save` is not called
+
+#### Scenario: A failed save
+- **WHEN** a granted attempt prunes rows and `save` returns an error
+- **THEN** exactly one error-level record is logged, `Stats()` records the attempt with its prunes, and the next claim returns the older stored cursor
+
+#### Scenario: Cancelled before the save
+- **WHEN** `ctx` is cancelled during a granted attempt
+- **THEN** `save` is not called and no error-level record is logged
