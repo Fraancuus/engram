@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	neo4jdriver "github.com/neo4j/neo4j-go-driver/v5/neo4j"
 
 	"github.com/Fraancuus/engram"
 	eneo4j "github.com/Fraancuus/engram/neo4j"
@@ -35,13 +39,50 @@ func testStore(t *testing.T) *eneo4j.Store {
 		t.Skipf("neo4j unavailable (%v); start it with: docker compose up -d --wait neo4j", err)
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	removeWritten(t, testDriver(t))
 	return s
 }
 
+var (
+	idSeq   atomic.Uint64
+	madeMu  sync.Mutex
+	madeIDs []string // every uniqueID of this run, in creation order
+)
+
+// removeWritten deletes, when t ends, the rows this test wrote: the memories whose id or namespace
+// came from uniqueID during the test, and the entities so named that no memory mentions any more.
+// The tests are sequential, so everything uniqueID made since this call belongs to t. Exact ids
+// only, so rows the test did not write are never touched. Entities are global: Delete leaves them.
+func removeWritten(t *testing.T, d neo4jdriver.DriverWithContext) {
+	t.Helper()
+	madeMu.Lock()
+	start := len(madeIDs)
+	madeMu.Unlock()
+	t.Cleanup(func() {
+		madeMu.Lock()
+		names := append([]string(nil), madeIDs[start:]...)
+		madeMu.Unlock()
+		for _, q := range []string{
+			`MATCH (m:Memory) WHERE m.id IN $n OR m.namespace IN $n DETACH DELETE m`,
+			`MATCH (e:Entity) WHERE e.id IN $n AND NOT EXISTS { (e)<-[:MENTIONS]-(:Memory) } DETACH DELETE e`,
+		} {
+			if _, err := neo4jdriver.ExecuteQuery(context.Background(), d, q,
+				map[string]any{"n": names}, neo4jdriver.EagerResultTransformer); err != nil {
+				t.Errorf("remove rows written by the test: %v", err)
+			}
+		}
+	})
+}
+
 // uniqueID keeps each run isolated against the shared dev database: Put uses MERGE, so a
-// fixed id would let a stale node from a prior run mask a regression.
+// fixed id would let a stale node from a prior run mask a regression. The counter keeps ids
+// distinct where the clock is too coarse to (Windows). removeWritten deletes what carries them.
 func uniqueID(base string) engram.MemoryID {
-	return engram.MemoryID(fmt.Sprintf("%s-%d", base, time.Now().UnixNano()))
+	id := fmt.Sprintf("%s-%d-%d", base, time.Now().UnixNano(), idSeq.Add(1))
+	madeMu.Lock()
+	madeIDs = append(madeIDs, id)
+	madeMu.Unlock()
+	return engram.MemoryID(id)
 }
 
 // embedding builds an n-length deterministic embedding fixture.

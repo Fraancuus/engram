@@ -83,15 +83,16 @@ func TestStoreLinkEntities(t *testing.T) {
 	if err := s.Put(ctx, m); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+	portiq, neo := string(uniqueID("PortIQ")), string(uniqueID("Neo4j"))
 	const countMentions = `MATCH (m:Memory {id:$id})-[:MENTIONS]->(e:Entity) RETURN count(e) AS c`
-	if err := s.LinkEntities(ctx, id, []string{"PortIQ", "Neo4j"}); err != nil {
+	if err := s.LinkEntities(ctx, id, []string{portiq, neo}); err != nil {
 		t.Fatalf("LinkEntities: %v", err)
 	}
 	if n := rawCount(t, countMentions, map[string]any{"id": string(id)}); n != 2 {
 		t.Errorf("MENTIONS edges = %d, want 2", n)
 	}
 	// Idempotent: re-linking the same names must not duplicate edges.
-	if err := s.LinkEntities(ctx, id, []string{"PortIQ", "Neo4j"}); err != nil {
+	if err := s.LinkEntities(ctx, id, []string{portiq, neo}); err != nil {
 		t.Fatalf("LinkEntities (re-run): %v", err)
 	}
 	if n := rawCount(t, countMentions, map[string]any{"id": string(id)}); n != 2 {
@@ -101,7 +102,7 @@ func TestStoreLinkEntities(t *testing.T) {
 
 func TestStoreLinkEntitiesNotFound(t *testing.T) {
 	s := testStore(t)
-	err := s.LinkEntities(context.Background(), uniqueID("missing-for-link"), []string{"X"})
+	err := s.LinkEntities(context.Background(), uniqueID("missing-for-link"), []string{string(uniqueID("X"))})
 	if !errors.Is(err, engram.ErrNotFound) {
 		t.Fatalf("LinkEntities(missing): want engram.ErrNotFound, got %v", err)
 	}
