@@ -85,6 +85,17 @@ func uniqueID(base string) engram.MemoryID {
 	return engram.MemoryID(id)
 }
 
+func TestUniqueIDDistinct(t *testing.T) {
+	seen := make(map[engram.MemoryID]bool)
+	for range 1000 {
+		id := uniqueID("x")
+		if seen[id] {
+			t.Fatalf("uniqueID repeated %q", id)
+		}
+		seen[id] = true
+	}
+}
+
 // embedding builds an n-length deterministic embedding fixture.
 func embedding(n int) engram.Vector {
 	v := make(engram.Vector, n)
