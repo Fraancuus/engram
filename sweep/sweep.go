@@ -182,7 +182,24 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim, save SaveCursor) {
 		}
 		after = cursor
 	}
-	total := 0
+	total, after, ok := s.walk(ctx, now, after)
+	if !ok {
+		return
+	}
+	if claim != nil {
+		s.saveCursor(ctx, now, save, after)
+	}
+	s.record(now, total)
+	if total > 0 {
+		s.log.Info("sweep pruned decayed memories", "count", total)
+	}
+}
+
+// walk is the drain of one granted attempt: it reads pages from the cursor after, up to
+// maxPassesPerRun, and returns how many rows it pruned and the cursor to store (the last id read
+// when the bound stopped it, empty at a short page). ok is false when the first pass failed with
+// ctx still live: nothing advanced, so the attempt records and saves nothing.
+func (s *Sweeper) walk(ctx context.Context, now time.Time, after engram.MemoryID) (total int, cursor engram.MemoryID, ok bool) {
 	for i := range maxPassesPerRun {
 		if ctx.Err() != nil {
 			break // shutting down: keep what the earlier passes pruned
@@ -195,7 +212,7 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim, save SaveCursor) {
 			}
 			s.log.Error("sweep failed", "err", err, "pass", i+1)
 			if i == 0 {
-				return
+				return total, after, false
 			}
 			break // keep what the earlier passes pruned
 		}
@@ -205,14 +222,17 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim, save SaveCursor) {
 		}
 		after = last
 	}
-	if claim != nil && save != nil && ctx.Err() == nil {
-		if err := save(ctx, now, after); err != nil && ctx.Err() == nil {
-			s.log.Error("sweep cursor not saved", "err", err)
-		}
+	return total, after, true
+}
+
+// saveCursor stores cursor through save. A cancelled attempt does not save, and a failed save is
+// logged once and does not fail the attempt.
+func (s *Sweeper) saveCursor(ctx context.Context, now time.Time, save SaveCursor, cursor engram.MemoryID) {
+	if save == nil || ctx.Err() != nil {
+		return
 	}
-	s.record(now, total)
-	if total > 0 {
-		s.log.Info("sweep pruned decayed memories", "count", total)
+	if err := save(ctx, now, cursor); err != nil && ctx.Err() == nil {
+		s.log.Error("sweep cursor not saved", "err", err)
 	}
 }
 
