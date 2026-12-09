@@ -61,6 +61,13 @@ func TestSweepOncePrunesDecayedLive(t *testing.T) {
 	epi := engram.MemoryID("sweep-epi-" + suffix)
 	proc := engram.MemoryID("sweep-proc-" + suffix)
 	pin := engram.MemoryID("sweep-pin-" + suffix)
+	// Registered before the rows exist, so a failed put cannot leak them. epi is already gone
+	// if the sweep did its job, so a not-found here is fine.
+	t.Cleanup(func() {
+		for _, id := range []engram.MemoryID{epi, proc, pin} {
+			_ = s.Delete(context.Background(), id)
+		}
+	})
 	put(epi, engram.Episodic, false)
 	put(proc, engram.Procedural, false)
 	put(pin, engram.Episodic, true)
