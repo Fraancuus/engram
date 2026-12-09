@@ -276,6 +276,37 @@ func TestMemStorePruneBoundary(t *testing.T) {
 	}
 }
 
+func TestMemStorePruneCursor(t *testing.T) {
+	t.Parallel()
+	s := NewMemStore()
+	// Inserted out of id order: candidates come back by id, after the cursor, up to limit.
+	for _, id := range []string{"c", "a", "d", "b"} {
+		m := mem(id, "a", 0.9)
+		m.LastAccessed = t0.Add(-time.Hour)
+		mustPut(t, s, m)
+	}
+	for _, tc := range []struct {
+		name  string
+		after engram.MemoryID
+		limit int
+		want  string
+	}{
+		{"from the start", "", 3, "abc"},
+		{"after a present id", "b", 10, "cd"},
+		{"after an absent id", "bz", 10, "cd"},
+		{"after the last id", "d", 10, ""},
+	} {
+		got, _ := s.PruneCandidates(ctx, t0, tc.after, tc.limit)
+		var ids string
+		for _, m := range got {
+			ids += string(m.ID)
+		}
+		if ids != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, ids, tc.want)
+		}
+	}
+}
+
 func TestMemStorePrunePinned(t *testing.T) {
 	t.Parallel()
 	s := NewMemStore()
