@@ -30,11 +30,13 @@ func (systemClock) Now() time.Time { return time.Now() }
 
 var _ engram.Clock = systemClock{}
 
-// Decay sweep configuration (see docs/engram-m4-design.md).
+// Decay sweep configuration (see docs/engram-m4-design.md and openspec/changes/archive/2026-12-02-sweep-daily-claim/design.md).
 const (
 	// first pass: early enough for an ordinary session, late enough that a process which only lists tools does no sweep work
 	sweepFirstDelay = time.Minute
-	sweepInterval   = time.Hour
+	sweepInterval   = time.Hour      // how often each process asks for the claim
+	sweepWindow     = 24 * time.Hour // a store is swept at most once per window, by whichever process claims it first
+	sweepJob        = "sweep"        // the :OpsState key of the sweep's last run
 	sweepGrace      = 30 * 24 * time.Hour
 	sweepFloor      = 0.02
 	sweepBatch      = 500
@@ -80,11 +82,13 @@ func run() error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		sweeper.Run(ctx, sweepFirstDelay)
+		sweeper.Run(ctx, sweepFirstDelay, func(ctx context.Context, now time.Time) (bool, error) {
+			return store.ClaimRun(ctx, sweepJob, now, sweepWindow)
+		})
 	}()
 
 	// Logs go to stderr (slog default); stdout carries the MCP stdio protocol.
-	slog.Info("engramd serving MCP over stdio", "tools", "remember,recall,forget,memory_stats", "sweep_first_delay", sweepFirstDelay.String(), "sweep_interval", sweepInterval.String(), "decay", decayName)
+	slog.Info("engramd serving MCP over stdio", "tools", "remember,recall,forget,memory_stats", "sweep_first_delay", sweepFirstDelay.String(), "sweep_interval", sweepInterval.String(), "sweep_window", sweepWindow.String(), "decay", decayName)
 	serveErr := mcp.Serve(ctx, srv)
 	stop() // cancel ctx (even on a clean client disconnect) so the sweep goroutine drains
 	wg.Wait()

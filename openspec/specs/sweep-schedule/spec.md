@@ -6,40 +6,48 @@ When the decay sweep runs its passes (a first delay, then the interval), where e
 ## Requirements
 
 ### Requirement: First pass after the first delay
-`Sweeper.Run(ctx, firstDelay)` MUST run its first pass when `firstDelay` has elapsed since `Run`
-began, and MUST NOT wait for the interval before it. After the first pass it MUST run one pass per
-interval. A `firstDelay` of zero MUST run the first pass immediately. `Run` MUST return when `ctx` is
-cancelled, whether it is waiting for the first delay or for a tick. `cmd/engramd` MUST pass a first
-delay of one minute with an interval of one hour, and MUST name both in its startup log line.
+`Sweeper.Run(ctx, firstDelay, claim)` MUST make its first attempt once `firstDelay` has elapsed,
+then one per interval. An attempt runs a pass only when `claim` grants it; a nil `claim` always
+grants. A zero `firstDelay` MUST attempt at once. `Run` MUST return when `ctx` is cancelled, while
+waiting for the first delay or a tick. `cmd/engramd` MUST use a first delay of one minute, an
+interval of one hour and a window of 24 hours, and MUST name all three in its startup log line.
 
 #### Scenario: Delay boundary at fixed virtual time
-- **WHEN** `Run` starts at virtual schedule time S with a first delay of one minute and an interval of one hour
+- **WHEN** `Run` starts at virtual schedule time S with a first delay of one minute, an interval of one hour and a nil claim
 - **THEN** no pass has run at S plus one minute minus one nanosecond, exactly one has run at S plus one minute, and exactly two at S plus one minute plus one hour
 
 #### Scenario: Zero first delay
-- **WHEN** `Run` starts with a first delay of zero
+- **WHEN** `Run` starts with a first delay of zero and a nil claim
 - **THEN** one pass completes before any schedule time elapses
 
 #### Scenario: Cancelled during the first delay
 - **WHEN** `ctx` is cancelled 30 seconds into a one-minute first delay
-- **THEN** `Run` returns, no pass has run and `Stats()` is the zero value
+- **THEN** `Run` returns, the claim was never asked, no pass has run and `Stats()` is the zero value
 
 #### Scenario: Cancelled between passes
 - **WHEN** `ctx` is cancelled after the first pass and before the next tick
 - **THEN** `Run` returns and exactly one pass has run
 
+#### Scenario: Every attempt asks for the claim
+- **WHEN** `Run` starts at virtual schedule time S with a first delay of one minute, and the claim is denied at the first attempt and granted at the second
+- **THEN** at S plus one minute the claim was asked once and no pass has run, and at S plus one minute plus one hour it was asked twice and exactly one pass has run
+
 #### Scenario: engramd names its schedule
 - **WHEN** `engramd` starts
-- **THEN** its startup log line names the first delay of one minute and the interval of one hour
+- **THEN** its startup log line names the first delay of one minute, the interval of one hour and the window of 24 hours
 
 #### Scenario: A session longer than the first delay
-- **WHEN** `engramd` has served for more than one minute, its first pass completed without error, and `memory_stats` is called
+- **WHEN** `engramd` has served for more than one minute, its first attempt was granted and its pass completed without error, and `memory_stats` is called
 - **THEN** `sweep.last_run_at` is an RFC 3339 timestamp
 
+#### Scenario: A session whose claim was denied
+- **WHEN** `engramd` has served for more than one minute, another process swept the same store less than 24 hours earlier, and `memory_stats` is called
+- **THEN** `sweep.last_run_at` is null and both counts are 0
+
 ### Requirement: Pass time comes from the injected clock
-Each pass that `Run` starts MUST call `SweepOnce` with `now` read from the injected `engram.Clock`.
-`sweep/sweep.go` MUST NOT call `time.Now`, and the time at which a timer fired MUST NOT be used as
-`now`.
+Each attempt that `Run` makes MUST read `now` once from the injected `engram.Clock`, and MUST give
+that value to the claim and to every pass of the attempt. `sweep/sweep.go` MUST NOT call `time.Now`,
+and the time at which a timer fired MUST NOT be used as `now`.
 
 #### Scenario: Schedule time and decay time differ, at fixed virtual time
 - **WHEN** the injected clock reads T throughout, and the first pass fires one minute of schedule time after `Run` starts
@@ -48,6 +56,10 @@ Each pass that `Run` starts MUST call `SweepOnce` with `now` read from the injec
 #### Scenario: Floor boundary on the first pass
 - **WHEN** the first pass runs at virtual time T on a candidate whose R is exactly the hard floor, and in another run on a candidate whose R is just below it
 - **THEN** the first run records `LastPruned` 0 with `LastRunAt` T, and the second records `LastPruned` 1
+
+#### Scenario: The claim and the pass share one now
+- **WHEN** the injected clock reads T at a granted attempt with a grace period of 30 days
+- **THEN** the claim is asked with T, `PruneCandidates` gets T minus 30 days, and `Stats().LastRunAt` is T
 
 ### Requirement: A row already deleted is not an error
 When `DeleteIfStale` reports that it did not delete a candidate, because the memory is gone or is no
@@ -121,3 +133,53 @@ MUST leave no property behind on a memory it keeps.
 #### Scenario: Unknown id
 - **WHEN** `DeleteIfStale` is called with an id no memory has
 - **THEN** it returns false and no error
+
+### Requirement: A pass needs the claim
+When `claim` is not granted, the attempt MUST run no pass, MUST leave `Stats()` unchanged and MUST
+NOT log. When `claim` returns an error, the attempt MUST run no pass, MUST leave `Stats()` unchanged
+and MUST log one error-level record naming the cause; the next attempt asks again. A panic in
+`claim` MUST be recovered as a panic in a pass is.
+
+#### Scenario: Denied at fixed virtual time
+- **WHEN** the injected clock reads T and the claim answers false
+- **THEN** `PruneCandidates` is not called, `Stats()` is the zero value, and no record is logged at any level
+
+#### Scenario: Claim error
+- **WHEN** the claim returns an error
+- **THEN** `PruneCandidates` is not called, `Stats()` is unchanged, and exactly one error-level record is logged, naming the error
+
+#### Scenario: Claim panics
+- **WHEN** the claim panics at one attempt and is granted at the next
+- **THEN** the first attempt runs no pass and records nothing, and the next attempt runs its pass
+
+### Requirement: A granted attempt drains the backlog
+After a granted claim, the attempt MUST repeat the pass with the same `now` while the last pass read
+a full batch and pruned at least one row, at most 24 passes. `Stats()` MUST record the attempt once,
+with the sum of its passes. If the first pass fails, nothing MUST be recorded. If a later pass
+fails, one error-level record MUST be logged and the passes before it MUST be recorded.
+`PruneCandidates` has no order, so a full batch of survivors ends the drain (as on `main`; follow-up issue #48).
+
+#### Scenario: Full batches stop at the bound
+- **WHEN** at virtual time T every pass reads a full batch of 2 candidates whose R is just below the floor, and the store returns them again on every read
+- **THEN** the attempt runs 24 passes and records `LastPruned` 48 with `LastRunAt` T
+
+#### Scenario: A short read ends the attempt
+- **WHEN** with a batch of 2 a pass reads one candidate below the floor
+- **THEN** the attempt runs one pass and records `LastPruned` 1
+
+#### Scenario: A pass that prunes nothing ends the attempt
+- **WHEN** with a batch of 2 a pass reads two candidates whose R is exactly the hard floor
+- **THEN** the attempt runs one pass and records `LastPruned` 0
+
+#### Scenario: A later pass fails
+- **WHEN** with a batch of 2 the first pass prunes 2 rows and the second pass fails
+- **THEN** the attempt runs two passes, records `LastPruned` 2, and logs exactly one error-level record
+
+### Requirement: Cancellation ends an attempt quietly
+When `ctx` is cancelled during an attempt, the attempt MUST start no further delete and no further
+pass, MUST NOT log an error-level record for the cancellation, and MUST record the rows pruned
+before it. A store error with `ctx` still live MUST still be logged once.
+
+#### Scenario: Cancelled inside a drain
+- **WHEN** with a batch of 5 the context is cancelled after the third delete of the second pass
+- **THEN** exactly 8 deletes were made, the attempt runs 2 passes, records `LastPruned` 8, and logs no error-level record

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -192,10 +193,10 @@ func TestTickAccumulatesAtVirtualTime(t *testing.T) {
 	clk := &stepClock{t: statsT0}
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}, {ID: "b"}}}
 	s := statsSweeper(p, mock.FakeDecay{R: 0}, clk)
-	s.tick(context.Background())
+	s.tick(context.Background(), nil)
 	clk.set(statsT0.Add(time.Hour))
 	p.PruneCands = nil
-	s.tick(context.Background())
+	s.tick(context.Background(), nil)
 	want := engram.SweepStats{LastRunAt: statsT0.Add(time.Hour), LastPruned: 0, TotalPruned: 2}
 	if got := s.Stats(); got != want {
 		t.Errorf("Stats() = %+v, want %+v", got, want)
@@ -213,7 +214,7 @@ func TestTickPruneBoundaryRecorded(t *testing.T) {
 			t.Parallel()
 			p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 			s := statsSweeper(p, mock.FakeDecay{R: tc.r}, &stepClock{t: statsT0})
-			s.tick(context.Background())
+			s.tick(context.Background(), nil)
 			want := engram.SweepStats{LastRunAt: statsT0, LastPruned: tc.want, TotalPruned: tc.want}
 			if got := s.Stats(); got != want {
 				t.Errorf("Stats() = %+v, want %+v", got, want)
@@ -227,11 +228,11 @@ func TestTickFailureLeavesStats(t *testing.T) {
 	clk := &stepClock{t: statsT0}
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 	s := statsSweeper(p, mock.FakeDecay{R: 0}, clk)
-	s.tick(context.Background())
+	s.tick(context.Background(), nil)
 	before := s.Stats()
 	clk.set(statsT0.Add(time.Hour))
 	p.PruneErr = errors.New("boom")
-	s.tick(context.Background())
+	s.tick(context.Background(), nil)
 	if got := s.Stats(); got != before || before.TotalPruned != 1 {
 		t.Errorf("Stats() = %+v, want unchanged %+v (TotalPruned 1)", got, before)
 	}
@@ -241,11 +242,11 @@ func TestTickPanicLeavesStats(t *testing.T) {
 	t.Parallel()
 	clk := &stepClock{t: statsT0}
 	s := statsSweeper(&mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}, mock.FakeDecay{R: 0}, clk)
-	s.tick(context.Background())
+	s.tick(context.Background(), nil)
 	before := s.Stats()
 	s.pruner = panicPruner{}
 	clk.set(statsT0.Add(time.Hour))
-	s.tick(context.Background())
+	s.tick(context.Background(), nil)
 	if got := s.Stats(); got != before || before.TotalPruned != 1 {
 		t.Errorf("Stats() = %+v, want unchanged %+v (TotalPruned 1)", got, before)
 	}
@@ -259,7 +260,7 @@ func TestStatsConcurrentWithTick(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 100 {
-			s.tick(context.Background())
+			s.tick(context.Background(), nil)
 		}
 	}()
 	go func() {
@@ -285,12 +286,12 @@ func runSweeper(c engram.Clock, r float64) *Sweeper {
 
 // startRun runs s.Run inside the current synctest bubble. stop cancels it and waits for it to
 // return, which the bubble requires before it can end.
-func startRun(s *Sweeper, firstDelay time.Duration) (stop func()) {
+func startRun(s *Sweeper, firstDelay time.Duration, claim Claim) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.Run(ctx, firstDelay)
+		s.Run(ctx, firstDelay, claim)
 	}()
 	return func() { cancel(); <-done }
 }
@@ -298,7 +299,7 @@ func startRun(s *Sweeper, firstDelay time.Duration) (stop func()) {
 func TestRunFirstPassAfterFirstDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := runSweeper(fixedClock{}, 0)
-		stop := startRun(s, time.Minute)
+		stop := startRun(s, time.Minute, nil)
 		defer stop()
 
 		time.Sleep(time.Minute - time.Nanosecond)
@@ -327,7 +328,7 @@ func TestRunFirstPassAfterFirstDelay(t *testing.T) {
 func TestRunZeroFirstDelaySweepsAtStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := runSweeper(fixedClock{}, 0)
-		stop := startRun(s, 0)
+		stop := startRun(s, 0, nil)
 		defer stop()
 		synctest.Wait() // no time.Sleep: the pass must not need schedule time to elapse
 		if got := s.Stats().TotalPruned; got != 1 {
@@ -339,11 +340,15 @@ func TestRunZeroFirstDelaySweepsAtStart(t *testing.T) {
 func TestRunCancelledDuringFirstDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := runSweeper(fixedClock{}, 0)
-		stop := startRun(s, time.Minute)
+		c := &claimRec{granted: true}
+		stop := startRun(s, time.Minute, c.claim)
 		time.Sleep(30 * time.Second)
 		stop() // returns only when Run has returned
 		if got := s.Stats(); got != (engram.SweepStats{}) {
 			t.Fatalf("Stats() = %+v after cancelling inside the first delay, want zero", got)
+		}
+		if calls, _ := c.state(); calls != 0 {
+			t.Fatalf("claim asked %d times inside the first delay, want 0", calls)
 		}
 	})
 }
@@ -351,7 +356,7 @@ func TestRunCancelledDuringFirstDelay(t *testing.T) {
 func TestRunCancelledBetweenPasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := runSweeper(fixedClock{}, 0)
-		stop := startRun(s, time.Minute)
+		stop := startRun(s, time.Minute, nil)
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		time.Sleep(30 * time.Minute)
@@ -365,7 +370,7 @@ func TestRunCancelledBetweenPasses(t *testing.T) {
 func TestRunPassTimeFromInjectedClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := runSweeper(&stepClock{t: statsT0}, 0)
-		stop := startRun(s, time.Minute)
+		stop := startRun(s, time.Minute, nil)
 		defer stop()
 		time.Sleep(time.Minute)
 		synctest.Wait()
@@ -384,7 +389,7 @@ func TestRunFirstPassFloorBoundary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := runSweeper(&stepClock{t: statsT0}, tc.r)
-				stop := startRun(s, time.Minute)
+				stop := startRun(s, time.Minute, nil)
 				defer stop()
 				time.Sleep(time.Minute)
 				synctest.Wait()
@@ -419,7 +424,7 @@ func TestSweepOnceAlreadyDeletedIsNotAnError(t *testing.T) {
 		t.Errorf("logged %q, want nothing for rows that were already gone", logs.String())
 	}
 
-	s.tick(context.Background())
+	s.tick(context.Background(), nil)
 	want := engram.SweepStats{LastRunAt: statsT0, LastPruned: 0, TotalPruned: 0}
 	if got := s.Stats(); got != want {
 		t.Errorf("Stats() = %+v, want %+v", got, want)
@@ -483,5 +488,301 @@ func TestSweepOnceUsesOneCutoff(t *testing.T) {
 		if !b.Equal(want) {
 			t.Errorf("DeleteIfStale %d cutoff = %v, want %v", i, b, want)
 		}
+	}
+}
+
+// claimRec is a Claim that answers granted and err, counts its calls and keeps the last now it
+// was asked with. The mutex keeps it race-clean when Run calls it from its own goroutine.
+type claimRec struct {
+	mu      sync.Mutex
+	calls   int
+	lastNow time.Time
+	granted bool
+	err     error
+	panics  bool
+}
+
+func (c *claimRec) claim(_ context.Context, now time.Time) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	c.lastNow = now
+	if c.panics {
+		panic("claim boom")
+	}
+	return c.granted, c.err
+}
+
+func (c *claimRec) state() (calls int, lastNow time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls, c.lastNow
+}
+
+func (c *claimRec) grant() { c.mu.Lock(); c.granted = true; c.mu.Unlock() }
+
+// debugSweeper logs every level into logs, so a test can assert that nothing was logged.
+func debugSweeper(p Pruner, d engram.DecayModel, c engram.Clock, batch int, logs *bytes.Buffer) *Sweeper {
+	return New(p, d, c, time.Hour, 30*24*time.Hour, 0.02, batch,
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+}
+
+func TestTickClaimGranted(t *testing.T) {
+	t.Parallel()
+	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
+	s := statsSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0})
+	c := &claimRec{granted: true}
+	s.tick(context.Background(), c.claim)
+	if calls, now := c.state(); calls != 1 || !now.Equal(statsT0) {
+		t.Fatalf("claim asked %d times at %v, want once at the injected clock's %v", calls, now, statsT0)
+	}
+	if want := statsT0.Add(-30 * 24 * time.Hour); !p.PruneBefore.Equal(want) {
+		t.Errorf("pass cutoff = %v, want the claim's now minus grace, %v", p.PruneBefore, want)
+	}
+	want := engram.SweepStats{LastRunAt: statsT0, LastPruned: 1, TotalPruned: 1}
+	if got := s.Stats(); got != want {
+		t.Errorf("Stats() = %+v, want %+v", got, want)
+	}
+}
+
+func TestTickClaimDenied(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
+	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 100, &logs)
+	c := &claimRec{granted: false}
+	s.tick(context.Background(), c.claim)
+	if calls, _ := c.state(); calls != 1 {
+		t.Fatalf("claim asked %d times, want 1", calls)
+	}
+	if !p.PruneBefore.IsZero() || len(p.Deleted) != 0 {
+		t.Errorf("a denied claim ran a pass: cutoff %v, deletes %v", p.PruneBefore, p.Deleted)
+	}
+	if got := s.Stats(); got != (engram.SweepStats{}) {
+		t.Errorf("Stats() = %+v, want zero", got)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("a denied claim logged:\n%s", logs.String())
+	}
+}
+
+func TestTickClaimError(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
+	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 100, &logs)
+	s.tick(context.Background(), (&claimRec{err: errors.New("neo4j down")}).claim)
+	if !p.PruneBefore.IsZero() || len(p.Deleted) != 0 {
+		t.Errorf("a failed claim ran a pass: cutoff %v, deletes %v", p.PruneBefore, p.Deleted)
+	}
+	if got := s.Stats(); got != (engram.SweepStats{}) {
+		t.Errorf("Stats() = %+v, want zero", got)
+	}
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 1 || !strings.Contains(logs.String(), "neo4j down") {
+		t.Errorf("want one error record naming the cause, got %d:\n%s", n, logs.String())
+	}
+}
+
+func TestTickClaimPanicRecovered(t *testing.T) {
+	t.Parallel()
+	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
+	s := statsSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0})
+	s.tick(context.Background(), (&claimRec{panics: true}).claim)
+	if !p.PruneBefore.IsZero() || s.Stats() != (engram.SweepStats{}) {
+		t.Fatalf("a panicking claim ran a pass or recorded: cutoff %v, stats %+v", p.PruneBefore, s.Stats())
+	}
+	s.tick(context.Background(), (&claimRec{granted: true}).claim)
+	if got := s.Stats().TotalPruned; got != 1 {
+		t.Errorf("the attempt after a panic pruned %d, want 1", got)
+	}
+}
+
+func TestRunAsksClaimEveryAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := runSweeper(fixedClock{}, 0)
+		c := &claimRec{granted: false}
+		stop := startRun(s, time.Minute, c.claim)
+		defer stop()
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if calls, _ := c.state(); calls != 1 || s.Stats().TotalPruned != 0 {
+			t.Fatalf("first attempt denied: %d calls, %d pruned; want 1 and 0", calls, s.Stats().TotalPruned)
+		}
+		c.grant()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if calls, _ := c.state(); calls != 2 || s.Stats().TotalPruned != 1 {
+			t.Fatalf("second attempt granted: %d calls, %d pruned; want 2 and 1", calls, s.Stats().TotalPruned)
+		}
+	})
+}
+
+// countingPruner counts candidate reads and, from read failFrom on when it is set, fails them.
+type countingPruner struct {
+	*mock.FakeStore
+	reads    int
+	failFrom int
+}
+
+func (c *countingPruner) PruneCandidates(ctx context.Context, before time.Time, limit int) ([]engram.Memory, error) {
+	c.reads++
+	if c.failFrom > 0 && c.reads >= c.failFrom {
+		return nil, errors.New("pass boom")
+	}
+	return c.FakeStore.PruneCandidates(ctx, before, limit)
+}
+
+func TestTickDrain(t *testing.T) {
+	t.Parallel()
+	two := []engram.Memory{{ID: "a"}, {ID: "b"}}
+	for _, tc := range []struct {
+		name       string
+		cands      []engram.Memory
+		r          float64
+		failFrom   int
+		wantReads  int
+		wantPruned int
+		wantErrors int
+	}{
+		// FakeStore returns the same rows on every read, so full batches run to the bound.
+		{"full batches stop at the bound", two, 0.0199, 0, maxPassesPerRun, 2 * maxPassesPerRun, 0},
+		{"a short read ends the attempt", two[:1], 0, 0, 1, 1, 0},
+		{"a pass that prunes nothing ends it", two, 0.02, 0, 1, 0, 0},
+		{"a later pass fails", two, 0, 2, 2, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			p := &countingPruner{FakeStore: &mock.FakeStore{PruneCands: tc.cands}, failFrom: tc.failFrom}
+			s := debugSweeper(p, mock.FakeDecay{R: tc.r}, &stepClock{t: statsT0}, 2, &logs)
+			s.tick(context.Background(), (&claimRec{granted: true}).claim)
+			if p.reads != tc.wantReads {
+				t.Errorf("passes = %d, want %d", p.reads, tc.wantReads)
+			}
+			want := engram.SweepStats{LastRunAt: statsT0, LastPruned: tc.wantPruned, TotalPruned: tc.wantPruned}
+			if got := s.Stats(); got != want {
+				t.Errorf("Stats() = %+v, want %+v", got, want)
+			}
+			if n := strings.Count(logs.String(), "level=ERROR"); n != tc.wantErrors {
+				t.Errorf("%d error records, want %d:\n%s", n, tc.wantErrors, logs.String())
+			}
+		})
+	}
+}
+
+// cancelPruner cancels its context right after delete number cancelAt, and, like the real store,
+// fails any delete or read it is handed a cancelled context for.
+type cancelPruner struct {
+	*mock.FakeStore
+	cancel   context.CancelFunc
+	cancelAt int
+	deletes  int
+	reads    int
+}
+
+func (c *cancelPruner) PruneCandidates(ctx context.Context, before time.Time, limit int) ([]engram.Memory, error) {
+	c.reads++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.FakeStore.PruneCandidates(ctx, before, limit)
+}
+
+func (c *cancelPruner) DeleteIfStale(ctx context.Context, id engram.MemoryID, before time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		c.deletes++
+		return false, err
+	}
+	c.deletes++
+	if c.deletes == c.cancelAt {
+		c.cancel()
+	}
+	return c.FakeStore.DeleteIfStale(ctx, id, before)
+}
+
+func TestTickDrainCancelled(t *testing.T) {
+	t.Parallel()
+	// Batch of 5, so pass 1 deletes 5 and pass 2 is cut after its 3rd delete (the 8th overall).
+	// Cancelling at delete 5 puts the cancel between the passes.
+	for _, tc := range []struct {
+		name       string
+		cancelAt   int
+		wantDelete int
+		wantReads  int
+	}{
+		{"mid pass 2", 8, 8, 2},
+		{"between passes", 5, 5, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var logs bytes.Buffer
+			cands := []engram.Memory{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "e"}}
+			p := &cancelPruner{FakeStore: &mock.FakeStore{PruneCands: cands}, cancel: cancel, cancelAt: tc.cancelAt}
+			s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
+			s.tick(ctx, (&claimRec{granted: true}).claim)
+			if p.deletes != tc.wantDelete || p.reads != tc.wantReads {
+				t.Errorf("deletes = %d, reads = %d; want %d and %d", p.deletes, p.reads, tc.wantDelete, tc.wantReads)
+			}
+			want := engram.SweepStats{LastRunAt: statsT0, LastPruned: tc.wantDelete, TotalPruned: tc.wantDelete}
+			if got := s.Stats(); got != want {
+				t.Errorf("Stats() = %+v, want %+v", got, want)
+			}
+			if n := strings.Count(logs.String(), "level=ERROR"); n != 0 {
+				t.Errorf("%d error records for a cancellation, want 0:\n%s", n, logs.String())
+			}
+		})
+	}
+}
+
+// A store call that is cancelled while in flight returns the context's error, wrapped as the real
+// store wraps it. The attempt ends quietly and records what it pruned.
+type inflightPruner struct {
+	*mock.FakeStore
+	cancel context.CancelFunc
+}
+
+func (p *inflightPruner) DeleteIfStale(ctx context.Context, _ engram.MemoryID, _ time.Time) (bool, error) {
+	p.cancel()
+	return false, fmt.Errorf("neo4j delete: %w", ctx.Err())
+}
+
+func TestTickDeleteCancelledInFlight(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	p := &inflightPruner{FakeStore: &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}, {ID: "b"}}}, cancel: cancel}
+	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
+	s.tick(ctx, (&claimRec{granted: true}).claim)
+	if got, want := s.Stats(), (engram.SweepStats{LastRunAt: statsT0}); got != want {
+		t.Errorf("Stats() = %+v, want %+v", got, want)
+	}
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 0 {
+		t.Errorf("%d error records for a cancelled delete, want 0:\n%s", n, logs.String())
+	}
+}
+
+func TestTickClaimCancelledInFlight(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
+	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
+	s.tick(ctx, func(ctx context.Context, _ time.Time) (bool, error) {
+		cancel()
+		return false, fmt.Errorf("neo4j claim: %w", ctx.Err())
+	})
+	if !p.PruneBefore.IsZero() || len(p.Deleted) != 0 {
+		t.Errorf("a cancelled claim ran a pass: cutoff %v, deletes %v", p.PruneBefore, p.Deleted)
+	}
+	if got := s.Stats(); got != (engram.SweepStats{}) {
+		t.Errorf("Stats() = %+v, want zero", got)
+	}
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 0 {
+		t.Errorf("%d error records for a cancelled claim, want 0:\n%s", n, logs.String())
 	}
 }
