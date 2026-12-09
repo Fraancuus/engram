@@ -91,7 +91,7 @@ naming the path, the expected sha256 and `go run ./cmd/eval-locomo -fetch`. `-em
 `Load` MUST make one memory per dialog turn with content `<speaker> said, "<text>"`, followed by
 ` and shared <blip_caption>` when the turn has a `blip_caption` key. It MUST read each
 `session_<n>_date_time` with layout `3:04 pm on 2 January, 2006` as UTC, MUST sort sessions by time
-then number, and MUST keep questions of categories 1 to 4 in file order, skipping category 5. A date key with no session MUST be skipped and counted, not an error.
+then number, and MUST keep questions of categories 1 to 4 in file order, skipping category 5. A date key with no session MUST be skipped and counted, not an error. Two `session_<n>` keys, or two `session_<n>_date_time` keys, with the same number MUST be an error naming the conversation and both keys.
 
 #### Scenario: Content without a caption
 - **WHEN** a turn is `{"speaker": "Ana", "dia_id": "D1:1", "text": "Hi Ben!"}`
@@ -116,6 +116,10 @@ then number, and MUST keep questions of categories 1 to 4 in file order, skippin
 #### Scenario: Category 5 skipped
 - **WHEN** a question has category 5 and `adversarial_answer`
 - **THEN** it is not among the conversation's questions and `Stats.Category5` counts it
+
+#### Scenario: Duplicate session number
+- **WHEN** a conversation has both `session_01` and `session_1`
+- **THEN** `Load` returns an error naming the conversation, `session_01` and `session_1`
 
 ### Requirement: Evidence normalisation
 `Load` MUST split each evidence entry on `;` and whitespace, remove a colon directly after the
