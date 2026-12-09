@@ -82,9 +82,13 @@ func run() error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		sweeper.Run(ctx, sweepFirstDelay, func(ctx context.Context, now time.Time) (bool, error) {
-			return store.ClaimRun(ctx, sweepJob, now, sweepWindow)
-		})
+		sweeper.Run(ctx, sweepFirstDelay,
+			func(ctx context.Context, now time.Time) (bool, engram.MemoryID, error) {
+				return store.ClaimRun(ctx, sweepJob, now, sweepWindow)
+			},
+			func(ctx context.Context, claimedAt time.Time, cursor engram.MemoryID) error {
+				return store.SetRunCursor(ctx, sweepJob, claimedAt, cursor)
+			})
 	}()
 
 	// Logs go to stderr (slog default); stdout carries the MCP stdio protocol.

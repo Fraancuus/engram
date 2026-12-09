@@ -548,15 +548,17 @@ ORDER BY m.id`
 }
 
 // ClaimRun records now as the last run of job and reports true when no run of job is recorded or
-// the recorded one is at or before now minus window. Otherwise it reports false and records
-// nothing. With the ops_state_key constraint of schema/001_init.cypher in place, exactly one of
-// several callers that claim the same job at once is granted. now comes from the caller's clock;
-// the statement never reads the database clock.
-func (s *Store) ClaimRun(ctx context.Context, job string, now time.Time, window time.Duration) (bool, error) {
+// the recorded one is at or before now minus window. A granted claim also returns the cursor the
+// last granted run stored with SetRunCursor, empty when there is none. Otherwise it reports false
+// and records nothing. With the ops_state_key constraint of schema/001_init.cypher in place,
+// exactly one of several callers that claim the same job at once is granted. now comes from the
+// caller's clock; the statement never reads the database clock.
+func (s *Store) ClaimRun(ctx context.Context, job string, now time.Time, window time.Duration) (granted bool, cursor engram.MemoryID, err error) {
 	// The SET and REMOVE take the node's write lock before the WHERE reads last_run_at, as in
 	// DeleteIfStale, and leave no property behind. Without them every concurrent caller reads the
 	// old time and is granted. MERGE under the uniqueness constraint makes the first claim of a
 	// job exclusive as well; without the constraint each concurrent first caller creates a node.
+	// head(collect()) is null when no cursor is stored, and keeps the single row of count(o).
 	const q = `
 MERGE (o:OpsState {key: $key})
 SET o.claim_lock = true
@@ -564,23 +566,57 @@ REMOVE o.claim_lock
 WITH o
 WHERE o.last_run_at IS NULL OR o.last_run_at <= $notBefore
 SET o.last_run_at = $now
-RETURN count(o) AS claimed`
+RETURN count(o) AS claimed, head(collect(o.cursor)) AS cursor`
 	// The driver refuses a time in the Local zone, which is what a wall clock returns.
 	res, err := neo4jdriver.ExecuteQuery(ctx, s.driver, q, map[string]any{
 		"key": job, "now": now.UTC(), "notBefore": now.Add(-window).UTC(),
 	}, neo4jdriver.EagerResultTransformer)
 	if err != nil {
-		return false, fmt.Errorf("claim run %q: %w", job, err)
+		return false, "", fmt.Errorf("claim run %q: %w", job, err)
 	}
 	// count(o) always returns one row, so none is a malformed result.
 	if len(res.Records) == 0 {
-		return false, fmt.Errorf("claim run %q: no result row", job)
+		return false, "", fmt.Errorf("claim run %q: no result row", job)
 	}
 	n, err := recordValue[int64](res.Records[0], "claimed")
 	if err != nil {
-		return false, fmt.Errorf("claim run %q: %w", job, err)
+		return false, "", fmt.Errorf("claim run %q: %w", job, err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, "", nil
+	}
+	raw, _ := res.Records[0].Get("cursor")
+	if raw == nil {
+		return true, "", nil
+	}
+	c, ok := raw.(string)
+	if !ok {
+		return false, "", fmt.Errorf("claim run %q: cursor is %T, want string", job, raw)
+	}
+	return true, engram.MemoryID(c), nil
+}
+
+// SetRunCursor stores cursor on the :OpsState node of job for the next granted run; empty clears
+// it. It writes only while the node's last_run_at is still claimedAt, the time the caller's claim
+// was granted at, so a holder whose window has passed to another cannot overwrite a newer run's
+// cursor. A write that finds a newer run is a no-op, not an error.
+func (s *Store) SetRunCursor(ctx context.Context, job string, claimedAt time.Time, cursor engram.MemoryID) error {
+	// The SET and REMOVE take the node's write lock before the WHERE reads last_run_at, as in
+	// ClaimRun, so a claim committing at the same time cannot be read around. A null cursor
+	// removes the property.
+	const q = `
+MATCH (o:OpsState {key: $key})
+SET o.claim_lock = true
+REMOVE o.claim_lock
+WITH o
+WHERE o.last_run_at = $claimedAt
+SET o.cursor = CASE $cursor WHEN '' THEN null ELSE $cursor END`
+	if _, err := neo4jdriver.ExecuteQuery(ctx, s.driver, q, map[string]any{
+		"key": job, "claimedAt": claimedAt.UTC(), "cursor": string(cursor),
+	}, neo4jdriver.EagerResultTransformer); err != nil {
+		return fmt.Errorf("set run cursor %q: %w", job, err)
+	}
+	return nil
 }
 
 // propagateReinforceCap bounds how many strong-edge neighbors a single reinforce touches,

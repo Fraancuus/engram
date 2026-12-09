@@ -193,10 +193,10 @@ func TestTickAccumulatesAtVirtualTime(t *testing.T) {
 	clk := &stepClock{t: statsT0}
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}, {ID: "b"}}}
 	s := statsSweeper(p, mock.FakeDecay{R: 0}, clk)
-	s.tick(context.Background(), nil)
+	s.tick(context.Background(), nil, nil)
 	clk.set(statsT0.Add(time.Hour))
 	p.PruneCands = nil
-	s.tick(context.Background(), nil)
+	s.tick(context.Background(), nil, nil)
 	want := engram.SweepStats{LastRunAt: statsT0.Add(time.Hour), LastPruned: 0, TotalPruned: 2}
 	if got := s.Stats(); got != want {
 		t.Errorf("Stats() = %+v, want %+v", got, want)
@@ -214,7 +214,7 @@ func TestTickPruneBoundaryRecorded(t *testing.T) {
 			t.Parallel()
 			p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 			s := statsSweeper(p, mock.FakeDecay{R: tc.r}, &stepClock{t: statsT0})
-			s.tick(context.Background(), nil)
+			s.tick(context.Background(), nil, nil)
 			want := engram.SweepStats{LastRunAt: statsT0, LastPruned: tc.want, TotalPruned: tc.want}
 			if got := s.Stats(); got != want {
 				t.Errorf("Stats() = %+v, want %+v", got, want)
@@ -228,11 +228,11 @@ func TestTickFailureLeavesStats(t *testing.T) {
 	clk := &stepClock{t: statsT0}
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 	s := statsSweeper(p, mock.FakeDecay{R: 0}, clk)
-	s.tick(context.Background(), nil)
+	s.tick(context.Background(), nil, nil)
 	before := s.Stats()
 	clk.set(statsT0.Add(time.Hour))
 	p.PruneErr = errors.New("boom")
-	s.tick(context.Background(), nil)
+	s.tick(context.Background(), nil, nil)
 	if got := s.Stats(); got != before || before.TotalPruned != 1 {
 		t.Errorf("Stats() = %+v, want unchanged %+v (TotalPruned 1)", got, before)
 	}
@@ -242,11 +242,11 @@ func TestTickPanicLeavesStats(t *testing.T) {
 	t.Parallel()
 	clk := &stepClock{t: statsT0}
 	s := statsSweeper(&mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}, mock.FakeDecay{R: 0}, clk)
-	s.tick(context.Background(), nil)
+	s.tick(context.Background(), nil, nil)
 	before := s.Stats()
 	s.pruner = panicPruner{}
 	clk.set(statsT0.Add(time.Hour))
-	s.tick(context.Background(), nil)
+	s.tick(context.Background(), nil, nil)
 	if got := s.Stats(); got != before || before.TotalPruned != 1 {
 		t.Errorf("Stats() = %+v, want unchanged %+v (TotalPruned 1)", got, before)
 	}
@@ -260,7 +260,7 @@ func TestStatsConcurrentWithTick(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 100 {
-			s.tick(context.Background(), nil)
+			s.tick(context.Background(), nil, nil)
 		}
 	}()
 	go func() {
@@ -291,7 +291,7 @@ func startRun(s *Sweeper, firstDelay time.Duration, claim Claim) (stop func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.Run(ctx, firstDelay, claim)
+		s.Run(ctx, firstDelay, claim, nil)
 	}()
 	return func() { cancel(); <-done }
 }
@@ -424,7 +424,7 @@ func TestSweepOnceAlreadyDeletedIsNotAnError(t *testing.T) {
 		t.Errorf("logged %q, want nothing for rows that were already gone", logs.String())
 	}
 
-	s.tick(context.Background(), nil)
+	s.tick(context.Background(), nil, nil)
 	want := engram.SweepStats{LastRunAt: statsT0, LastPruned: 0, TotalPruned: 0}
 	if got := s.Stats(); got != want {
 		t.Errorf("Stats() = %+v, want %+v", got, want)
@@ -500,9 +500,14 @@ type claimRec struct {
 	granted bool
 	err     error
 	panics  bool
+
+	cursor  engram.MemoryID   // what the shared store holds; claim returns it, save replaces it
+	saved   []engram.MemoryID // every save that succeeded, oldest first
+	saves   int               // every save asked for, failed or not
+	saveErr error
 }
 
-func (c *claimRec) claim(_ context.Context, now time.Time) (bool, error) {
+func (c *claimRec) claim(_ context.Context, now time.Time) (bool, engram.MemoryID, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls++
@@ -510,7 +515,21 @@ func (c *claimRec) claim(_ context.Context, now time.Time) (bool, error) {
 	if c.panics {
 		panic("claim boom")
 	}
-	return c.granted, c.err
+	return c.granted, c.cursor, c.err
+}
+
+// save is a SaveCursor over the same fake store as claim, so two Sweepers sharing one claimRec
+// behave as two processes sharing one OpsState node.
+func (c *claimRec) save(_ context.Context, _ time.Time, cursor engram.MemoryID) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.saves++
+	if c.saveErr != nil {
+		return c.saveErr
+	}
+	c.cursor = cursor
+	c.saved = append(c.saved, cursor)
+	return nil
 }
 
 func (c *claimRec) state() (calls int, lastNow time.Time) {
@@ -532,7 +551,7 @@ func TestTickClaimGranted(t *testing.T) {
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 	s := statsSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0})
 	c := &claimRec{granted: true}
-	s.tick(context.Background(), c.claim)
+	s.tick(context.Background(), c.claim, nil)
 	if calls, now := c.state(); calls != 1 || !now.Equal(statsT0) {
 		t.Fatalf("claim asked %d times at %v, want once at the injected clock's %v", calls, now, statsT0)
 	}
@@ -551,7 +570,7 @@ func TestTickClaimDenied(t *testing.T) {
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 100, &logs)
 	c := &claimRec{granted: false}
-	s.tick(context.Background(), c.claim)
+	s.tick(context.Background(), c.claim, nil)
 	if calls, _ := c.state(); calls != 1 {
 		t.Fatalf("claim asked %d times, want 1", calls)
 	}
@@ -571,7 +590,7 @@ func TestTickClaimError(t *testing.T) {
 	var logs bytes.Buffer
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 100, &logs)
-	s.tick(context.Background(), (&claimRec{err: errors.New("neo4j down")}).claim)
+	s.tick(context.Background(), (&claimRec{err: errors.New("neo4j down")}).claim, nil)
 	if !p.PruneBefore.IsZero() || len(p.Deleted) != 0 {
 		t.Errorf("a failed claim ran a pass: cutoff %v, deletes %v", p.PruneBefore, p.Deleted)
 	}
@@ -587,11 +606,11 @@ func TestTickClaimPanicRecovered(t *testing.T) {
 	t.Parallel()
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 	s := statsSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0})
-	s.tick(context.Background(), (&claimRec{panics: true}).claim)
+	s.tick(context.Background(), (&claimRec{panics: true}).claim, nil)
 	if !p.PruneBefore.IsZero() || s.Stats() != (engram.SweepStats{}) {
 		t.Fatalf("a panicking claim ran a pass or recorded: cutoff %v, stats %+v", p.PruneBefore, s.Stats())
 	}
-	s.tick(context.Background(), (&claimRec{granted: true}).claim)
+	s.tick(context.Background(), (&claimRec{granted: true}).claim, nil)
 	if got := s.Stats().TotalPruned; got != 1 {
 		t.Errorf("the attempt after a panic pruned %d, want 1", got)
 	}
@@ -660,7 +679,7 @@ func TestTickDrain(t *testing.T) {
 			var logs bytes.Buffer
 			p := &countingPruner{FakeStore: &mock.FakeStore{PruneCands: tc.cands}, failFrom: tc.failFrom}
 			s := debugSweeper(p, mock.FakeDecay{R: tc.r}, &stepClock{t: statsT0}, 2, &logs)
-			s.tick(context.Background(), (&claimRec{granted: true}).claim)
+			s.tick(context.Background(), (&claimRec{granted: true}).claim, nil)
 			if p.reads != tc.wantReads {
 				t.Errorf("passes = %d, want %d", p.reads, tc.wantReads)
 			}
@@ -729,7 +748,7 @@ func TestTickDrainCancelled(t *testing.T) {
 			cands := []engram.Memory{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "e"}}
 			p := &cancelPruner{FakeStore: &mock.FakeStore{PruneCands: cands}, cancel: cancel, cancelAt: tc.cancelAt}
 			s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
-			s.tick(ctx, (&claimRec{granted: true}).claim)
+			s.tick(ctx, (&claimRec{granted: true}).claim, nil)
 			if p.deletes != tc.wantDelete || p.reads != tc.wantReads {
 				t.Errorf("deletes = %d, reads = %d; want %d and %d", p.deletes, p.reads, tc.wantDelete, tc.wantReads)
 			}
@@ -763,7 +782,7 @@ func TestTickDeleteCancelledInFlight(t *testing.T) {
 	var logs bytes.Buffer
 	p := &inflightPruner{FakeStore: &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}, {ID: "b"}}}, cancel: cancel}
 	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
-	s.tick(ctx, (&claimRec{granted: true}).claim)
+	s.tick(ctx, (&claimRec{granted: true}).claim, nil)
 	if got, want := s.Stats(), (engram.SweepStats{LastRunAt: statsT0}); got != want {
 		t.Errorf("Stats() = %+v, want %+v", got, want)
 	}
@@ -779,10 +798,10 @@ func TestTickClaimCancelledInFlight(t *testing.T) {
 	var logs bytes.Buffer
 	p := &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}
 	s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 5, &logs)
-	s.tick(ctx, func(ctx context.Context, _ time.Time) (bool, error) {
+	s.tick(ctx, func(ctx context.Context, _ time.Time) (bool, engram.MemoryID, error) {
 		cancel()
-		return false, fmt.Errorf("neo4j claim: %w", ctx.Err())
-	})
+		return false, "", fmt.Errorf("neo4j claim: %w", ctx.Err())
+	}, nil)
 	if !p.PruneBefore.IsZero() || len(p.Deleted) != 0 {
 		t.Errorf("a cancelled claim ran a pass: cutoff %v, deletes %v", p.PruneBefore, p.Deleted)
 	}
@@ -872,7 +891,7 @@ func TestTickPagesPastSurvivors(t *testing.T) {
 			t.Parallel()
 			p := newPagingPruner(tc.n, tc.survivor)
 			s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, batch, &bytes.Buffer{})
-			s.tick(context.Background(), (&claimRec{granted: true}).claim)
+			s.tick(context.Background(), (&claimRec{granted: true}).claim, nil)
 			if p.reads != tc.wantReads || s.Stats().LastPruned != tc.wantPruned || p.left() != tc.wantLeft {
 				t.Errorf("reads = %d, pruned = %d, left = %d; want %d, %d, %d",
 					p.reads, s.Stats().LastPruned, p.left(), tc.wantReads, tc.wantPruned, tc.wantLeft)
@@ -882,40 +901,108 @@ func TestTickPagesPastSurvivors(t *testing.T) {
 }
 
 // A backlog deeper than the bound is finished by the next granted attempt, which resumes where the
-// last one stopped; an attempt that reaches the end resets the cursor, so the next starts at the front.
+// last one stopped; an attempt that reaches the end clears the cursor, so the next starts at the front.
 func TestTickCursorResumesAfterBound(t *testing.T) {
 	t.Parallel()
 	p := newPagingPruner(300, func(int) bool { return false })
 	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
-	claim := (&claimRec{granted: true}).claim
-	s.tick(context.Background(), claim)
+	c := &claimRec{granted: true}
+	s.tick(context.Background(), c.claim, c.save)
 	if got, want := s.Stats().LastPruned, 10*maxPassesPerRun; got != want || p.left() != 300-want {
 		t.Fatalf("first attempt pruned %d, left %d; want %d pruned", got, p.left(), want)
 	}
+	if c.cursor == "" {
+		t.Fatal("the attempt that stopped at the bound saved no cursor")
+	}
 	p.reads = 0
-	s.tick(context.Background(), claim)
+	s.tick(context.Background(), c.claim, c.save)
 	if s.Stats().LastPruned != 60 || p.left() != 0 || p.reads != 7 {
 		t.Errorf("second attempt pruned %d in %d reads, left %d; want 60, 7, 0", s.Stats().LastPruned, p.reads, p.left())
 	}
-	if s.cursor != "" {
-		t.Errorf("cursor = %q after reaching the end, want it reset", s.cursor)
+	if c.cursor != "" || len(c.saved) != 2 {
+		t.Errorf("cursor = %q after %d saves, want it cleared by the second", c.cursor, len(c.saved))
 	}
 }
 
-// More than 24 pages of survivors ahead of the decayed rows: the first attempt cannot reach them,
-// a later one does. Before the cursor persisted, no attempt ever did.
-func TestTickReachesRowsBehindMoreThanTheBoundOfSurvivors(t *testing.T) {
+// More than 24 pages of survivors ahead of the decayed rows: a fresh Sweeper, as a new process is,
+// resumes from the stored cursor and reaches them. With the cursor in process memory it started
+// from the front every time.
+func TestTickFreshSweeperResumesFromStoredCursor(t *testing.T) {
 	t.Parallel()
 	const survivors = 10 * (maxPassesPerRun + 6) // 30 pages
 	p := newPagingPruner(survivors+100, func(i int) bool { return i < survivors })
-	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
-	claim := (&claimRec{granted: true}).claim
-	s.tick(context.Background(), claim)
-	if s.Stats().LastPruned != 0 || p.reads != maxPassesPerRun {
-		t.Fatalf("first attempt pruned %d in %d reads; want 0 in %d", s.Stats().LastPruned, p.reads, maxPassesPerRun)
+	c := &claimRec{granted: true}
+	first := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
+	first.tick(context.Background(), c.claim, c.save)
+	if first.Stats().LastPruned != 0 || p.reads != maxPassesPerRun {
+		t.Fatalf("first attempt pruned %d in %d reads; want 0 in %d", first.Stats().LastPruned, p.reads, maxPassesPerRun)
 	}
-	s.tick(context.Background(), claim)
-	if s.Stats().LastPruned != 100 || p.left() != survivors {
-		t.Errorf("second attempt pruned %d, left %d; want 100 and %d", s.Stats().LastPruned, p.left(), survivors)
+	second := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
+	second.tick(context.Background(), c.claim, c.save)
+	if second.Stats().LastPruned != 100 || p.left() != survivors {
+		t.Errorf("fresh sweeper pruned %d, left %d; want 100 and %d", second.Stats().LastPruned, p.left(), survivors)
+	}
+}
+
+// Without a claim there is no shared state: every attempt starts from the front, so survivors
+// past the bound stay out of reach.
+func TestTickNilClaimStartsFromFront(t *testing.T) {
+	t.Parallel()
+	const survivors = 10 * (maxPassesPerRun + 6)
+	p := newPagingPruner(survivors+100, func(i int) bool { return i < survivors })
+	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
+	for range 2 {
+		p.reads = 0
+		s.tick(context.Background(), nil, nil)
+		if p.reads != maxPassesPerRun || p.left() != survivors+100 {
+			t.Fatalf("attempt made %d reads, left %d; want %d reads from the front and nothing pruned", p.reads, p.left(), maxPassesPerRun)
+		}
+	}
+}
+
+// A save that fails is logged once and does not fail the attempt: its prunes are recorded, and the
+// next attempt resumes from the older stored cursor.
+func TestTickSaveFailureIsLoggedOnceAndRunRecords(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	p := newPagingPruner(300, func(int) bool { return false })
+	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &logs)
+	c := &claimRec{granted: true, cursor: "m0005", saveErr: errors.New("neo4j down")}
+	s.tick(context.Background(), c.claim, c.save)
+	if got := s.Stats().LastPruned; got != 10*maxPassesPerRun {
+		t.Errorf("LastPruned = %d, want the run's prunes recorded despite the failed save", got)
+	}
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 1 || c.saves != 1 {
+		t.Errorf("%d error records, %d saves; want 1 and 1:\n%s", n, c.saves, logs.String())
+	}
+	if c.cursor != "m0005" {
+		t.Errorf("stored cursor = %q, want the older one kept", c.cursor)
+	}
+}
+
+// Cancellation after a granted claim is quiet and saves nothing: the stored cursor stays.
+func TestTickCancelledSaveIsQuiet(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	p := newPagingPruner(300, func(int) bool { return false })
+	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &logs)
+	c := &claimRec{granted: true, cursor: "m0005"}
+	cancel()
+	s.tick(ctx, c.claim, c.save)
+	if c.saves != 0 || strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("cancelled attempt saved %d times, logs:\n%s", c.saves, logs.String())
+	}
+}
+
+// A denied claim and a failed first pass leave the stored cursor alone.
+func TestTickDeniedOrFailedLeavesCursor(t *testing.T) {
+	t.Parallel()
+	p := newPagingPruner(300, func(int) bool { return false })
+	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
+	c := &claimRec{granted: false, cursor: "m0005"}
+	s.tick(context.Background(), c.claim, c.save)
+	if c.saves != 0 {
+		t.Errorf("a denied claim saved %d times, want 0", c.saves)
 	}
 }

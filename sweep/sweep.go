@@ -27,8 +27,14 @@ type Pruner interface {
 
 // Claim asks whether this process may sweep at now. Run consumes it; engramd implements it with a
 // closure over (*neo4j.Store).ClaimRun, so processes that share a store take turns. A false result
-// means another process has swept within the window.
-type Claim func(ctx context.Context, now time.Time) (granted bool, err error)
+// means another process has swept within the window. A granted claim also returns the cursor the
+// last granted run stored, where this run resumes; empty means the front.
+type Claim func(ctx context.Context, now time.Time) (granted bool, cursor engram.MemoryID, err error)
+
+// SaveCursor stores where the run claimed at claimedAt stopped, for the next granted run, whichever
+// process it is. Empty clears it. engramd implements it with a closure over
+// (*neo4j.Store).SetRunCursor, which writes only while claimedAt is still the stored run time.
+type SaveCursor func(ctx context.Context, claimedAt time.Time, cursor engram.MemoryID) error
 
 // maxPassesPerRun bounds the passes of one granted attempt: a day of hourly passes, the most a
 // process that ran all day made before attempts needed a claim.
@@ -45,10 +51,6 @@ type Sweeper struct {
 	hardFloor float64
 	batch     int
 	log       *slog.Logger
-
-	// cursor is where the next granted attempt resumes. Only tick reads or writes it, and tick
-	// runs only on the goroutine that called Run (attempts are sequential), so it needs no lock.
-	cursor engram.MemoryID
 
 	mu    sync.Mutex
 	stats engram.SweepStats
@@ -127,16 +129,17 @@ func (s *Sweeper) pass(ctx context.Context, now time.Time, after engram.MemoryID
 
 // Run makes attempts until ctx is cancelled: one once firstDelay has elapsed, then one per
 // interval. A firstDelay of zero makes the first attempt immediately. Each attempt asks claim and
-// sweeps only when it is granted; a nil claim is always granted. Each attempt recovers from a
-// panic so one bad sweep cannot take the process down.
-func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim) {
+// sweeps only when it is granted; a nil claim is always granted and starts from the front, and a
+// nil save keeps no cursor. Each attempt recovers from a panic so one bad sweep cannot take the
+// process down.
+func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim, save SaveCursor) {
 	first := time.NewTimer(firstDelay)
 	defer first.Stop()
 	select {
 	case <-ctx.Done():
 		return
 	case <-first.C:
-		s.tick(ctx, claim)
+		s.tick(ctx, claim, save)
 	}
 	t := time.NewTicker(s.interval)
 	defer t.Stop()
@@ -145,7 +148,7 @@ func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.tick(ctx, claim)
+			s.tick(ctx, claim, save)
 		}
 	}
 }
@@ -153,19 +156,21 @@ func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim
 // tick is one attempt. It reads now once, so the claim and every pass use the same time. A
 // granted attempt walks the candidates a page per pass, each page starting after the last id of
 // the one before, until a page comes back short (the end of the backlog) or maxPassesPerRun
-// passes have run. A page of survivors prunes nothing but does not end the walk. An attempt that
-// stops at the bound leaves the cursor where it stopped, so the next granted attempt resumes
-// there; one that reaches a short page resets it, so the next starts from the front. An id is
-// never read twice in one attempt.
-func (s *Sweeper) tick(ctx context.Context, claim Claim) {
+// passes have run. A page of survivors prunes nothing but does not end the walk. A granted attempt
+// starts at the cursor its claim returned. One that stops at the bound saves the id it stopped at,
+// so the next granted attempt, in any process, resumes there; one that reaches a short page saves
+// empty, so the next starts from the front. A failed save is logged once and does not fail the
+// attempt: the next one starts from the older stored cursor. An id is never read twice in one attempt.
+func (s *Sweeper) tick(ctx context.Context, claim Claim, save SaveCursor) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("sweep: recovered panic", "panic", r)
 		}
 	}()
 	now := s.clock.Now()
+	var after engram.MemoryID
 	if claim != nil {
-		granted, err := claim(ctx, now)
+		granted, cursor, err := claim(ctx, now)
 		if err != nil {
 			if ctx.Err() == nil { // a claim cut short by cancellation is not a failure
 				s.log.Error("sweep claim failed", "err", err)
@@ -175,9 +180,9 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 		if !granted {
 			return // another process swept within the window
 		}
+		after = cursor
 	}
 	total := 0
-	after := s.cursor
 	for i := range maxPassesPerRun {
 		if ctx.Err() != nil {
 			break // shutting down: keep what the earlier passes pruned
@@ -200,7 +205,11 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 		}
 		after = last
 	}
-	s.cursor = after
+	if claim != nil && save != nil && ctx.Err() == nil {
+		if err := save(ctx, now, after); err != nil && ctx.Err() == nil {
+			s.log.Error("sweep cursor not saved", "err", err)
+		}
+	}
 	s.record(now, total)
 	if total > 0 {
 		s.log.Info("sweep pruned decayed memories", "count", total)
