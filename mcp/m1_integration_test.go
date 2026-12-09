@@ -8,8 +8,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	neo4jdriver "github.com/neo4j/neo4j-go-driver/v5/neo4j"
 
 	"github.com/Fraancuus/engram"
 	"github.com/Fraancuus/engram/inference"
@@ -23,9 +27,55 @@ func envOr(k, def string) string {
 	return def
 }
 
-// uniqueNS gives each test run an isolated universe in the shared dev DB.
+var (
+	nsSeq   atomic.Uint64
+	madeMu  sync.Mutex
+	madeNSs []string // every uniqueNS of this run, in creation order
+)
+
+// uniqueNS gives each test run an isolated universe in the shared dev DB. The counter keeps
+// names distinct where the clock is too coarse to (Windows); liveHandlers deletes what they hold.
 func uniqueNS(base string) engram.Namespace {
-	return engram.Namespace(fmt.Sprintf("%s-%d", base, time.Now().UnixNano()))
+	ns := fmt.Sprintf("%s-%d-%d", base, time.Now().UnixNano(), nsSeq.Add(1))
+	madeMu.Lock()
+	madeNSs = append(madeNSs, ns)
+	madeMu.Unlock()
+	return engram.Namespace(ns)
+}
+
+// removeWritten deletes, when t ends, the memories in the namespaces uniqueNS made during the
+// test, then the entities they mentioned that no remaining memory mentions. The tests are
+// sequential, so every namespace made since this call belongs to t. Exact namespaces only.
+func removeWritten(t *testing.T) {
+	t.Helper()
+	madeMu.Lock()
+	start := len(madeNSs)
+	madeMu.Unlock()
+	d, err := neo4jdriver.NewDriverWithContext(
+		envOr("NEO4J_TEST_URI", "neo4j://localhost:7687"), neo4jdriver.NoAuth())
+	if err != nil {
+		t.Fatalf("neo4j driver: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close(context.Background()) })
+	t.Cleanup(func() {
+		madeMu.Lock()
+		nss := append([]string(nil), madeNSs[start:]...)
+		madeMu.Unlock()
+		run := func(q string) {
+			if _, err := neo4jdriver.ExecuteQuery(context.Background(), d, q,
+				map[string]any{"ns": nss}, neo4jdriver.EagerResultTransformer); err != nil {
+				t.Errorf("remove rows written by the test: %v", err)
+			}
+		}
+		// One statement: the entities are found through the memories before they go.
+		run(`MATCH (m:Memory) WHERE m.namespace IN $ns
+OPTIONAL MATCH (m)-[:MENTIONS]->(e:Entity)
+WITH collect(DISTINCT m) AS ms, collect(DISTINCT e) AS es
+FOREACH (m IN ms | DETACH DELETE m)
+WITH es UNWIND es AS e
+WITH e WHERE NOT EXISTS { (e)<-[:MENTIONS]-(:Memory) }
+DETACH DELETE e`)
+	})
 }
 
 // liveHandlers wires the real TEI embedder and Neo4j store into Tools, or skips.
@@ -39,6 +89,7 @@ func liveHandlers(t *testing.T) *Tools {
 		t.Skipf("neo4j unavailable (%v); run: docker compose up -d --wait", err)
 	}
 	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	removeWritten(t)
 	return &Tools{
 		embedder:         inference.New(envOr("TEI_TEST_URL", "http://localhost:8080")),
 		reranker:         inference.NewReranker(envOr("TEI_RERANK_TEST_URL", "http://localhost:8081")),

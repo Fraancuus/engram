@@ -70,7 +70,7 @@ func statsFixture(t *testing.T) (s *eneo4j.Store, a, b engram.Namespace, ids [4]
 	d := testDriver(t)
 	t.Cleanup(func() {
 		_, _ = neo4jdriver.ExecuteQuery(context.Background(), d,
-			`MATCH (e:Entity) WHERE e.name IN $n DETACH DELETE e`,
+			`MATCH (e:Entity) WHERE e.id IN $n DETACH DELETE e`,
 			map[string]any{"n": []string{e, f}}, neo4jdriver.EagerResultTransformer)
 	})
 	for id, names := range map[engram.MemoryID][]string{ids[1]: {e, f}, ids[2]: {e, f}, ids[3]: {e}} {
