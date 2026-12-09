@@ -27,7 +27,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: go test -race -coverprofile=cover.out ./...
+      # ./eval takes 270-490 s under -race and hit the 10 m default once (#45)
+      - run: go test -race -timeout 20m -coverprofile=cover.out ./...
       - run: go tool cover -func=cover.out # TODO: gate on a coverage threshold once tests exist
 
   build:
