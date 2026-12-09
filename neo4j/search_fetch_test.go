@@ -5,7 +5,7 @@ import "testing"
 func TestFirstFetch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ k, want int }{
-		{1, 50}, {10, 50}, {11, 55}, {100, 500}, {5000, maxFetch}, {1 << 40, maxFetch},
+		{1, 50}, {10, 50}, {11, 55}, {100, 500}, {2000, maxFetch}, {2001, maxFetch}, {5000, maxFetch}, {1 << 40, maxFetch},
 	} {
 		if got := firstFetch(tc.k); got != tc.want {
 			t.Errorf("firstFetch(%d) = %d, want %d", tc.k, got, tc.want)
@@ -19,7 +19,7 @@ func TestNextFetch(t *testing.T) {
 		cur, want int
 		ok        bool
 	}{
-		{50, 200, true}, {200, 800, true}, {3200, maxFetch, true}, {maxFetch, 0, false}, {maxFetch + 1, 0, false},
+		{50, 200, true}, {200, 800, true}, {800, 3200, true}, {3200, maxFetch, true}, {maxFetch, 0, false}, {maxFetch + 1, 0, false},
 	} {
 		got, ok := nextFetch(tc.cur)
 		if got != tc.want || ok != tc.ok {

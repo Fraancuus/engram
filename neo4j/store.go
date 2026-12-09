@@ -140,7 +140,10 @@ func nextFetch(cur int) (int, bool) {
 
 // shouldWiden reports whether a query that kept fewer than k rows out of total candidates
 // should be repeated with more: only when the index returned all fetch it was asked for (so
-// more rows may exist) and the cap is not reached.
+// more rows may exist) and the cap is not reached. Cost case: a namespace that truly holds
+// fewer than k rows, in a store larger than the cap, runs all 5 queries (up to a 10,000-row
+// index search) on every remember and recall in that namespace. That is bounded, and a filtered
+// vector search, which this Neo4j lacks, would remove it.
 func shouldWiden(kept, k, total, fetch int) bool {
 	return kept < k && total >= fetch && fetch < maxFetch
 }
@@ -163,6 +166,7 @@ func (s *Store) Search(ctx context.Context, namespaces []engram.Namespace, vec e
 	const q = `
 CALL db.index.vector.queryNodes('memory_embedding', $fetch, $vec)
 YIELD node, score
+WITH node, score ORDER BY score DESC
 WITH collect({node: node, score: score}) AS cand
 WITH size(cand) AS total, [c IN cand WHERE size($namespaces) = 0 OR c.node.namespace IN $namespaces][..$k] AS kept
 RETURN total,

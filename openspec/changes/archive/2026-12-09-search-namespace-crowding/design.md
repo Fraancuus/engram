@@ -27,7 +27,9 @@ scoring changes, reranker changes, `mock/` changes.
 
 ## Risks / Trade-offs
 
-- [A large store with a sparse namespace costs up to 5 queries] -> bounded by the cap.
+- [A large store with a sparse namespace costs up to 5 queries] -> bounded by the cap. Cost case: a namespace that truly holds fewer than k rows, in a store larger
+  than the cap, runs all 5 queries (up to a 10,000-row index search) on every remember and recall in
+  that namespace; bounded, and a filtered vector search (not available in this Neo4j) would remove it.
 - [HNSW is approximate; a wider query may return a slightly different top-k] -> accepted; widening only
   runs when the first query was short.
 - [Ties in score may order differently than the old `ORDER BY score DESC`] -> accepted; tied rows carry
