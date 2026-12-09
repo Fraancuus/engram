@@ -247,7 +247,7 @@ docker compose up -d --wait                                        # Neo4j + TEI
 docker compose exec -T neo4j cypher-shell < schema/001_init.cypher # apply schema (idempotent; run again after an upgrade that changes it)
 ```
 
-Engram 2026-12 adds the constraint `ops_state_key`. On an existing volume, apply `schema/001_init.cypher` again. If it fails with `ConstraintCreationFailed` naming `OpsState`, run `MATCH (o:OpsState) DETACH DELETE o` in `cypher-shell` and apply it again; this loses only the time of the last sweep. A `last_run_at` recorded in the future (a host with a fast clock) holds other processes off for up to the window plus the skew; the same `MATCH (o:OpsState) DETACH DELETE o` clears it, losing only the last-run time.
+Engram 2026-12 adds the constraint `ops_state_key`. On an existing volume, apply `schema/001_init.cypher` again. If it fails with `ConstraintCreationFailed` naming `OpsState`, run `MATCH (o:OpsState) DETACH DELETE o` in `cypher-shell` and apply it again; this loses only the time and the stored cursor of the last sweep. A `last_run_at` recorded in the future (a host with a fast clock) holds other processes off for up to the window plus the skew; the same `MATCH (o:OpsState) DETACH DELETE o` clears it, losing only the last-run time and the stored cursor.
 
 ```bash
 go install ./cmd/engramd                                           # puts engramd on PATH

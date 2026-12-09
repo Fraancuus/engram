@@ -78,7 +78,7 @@ func TestStoreClaimRunWindow(t *testing.T) {
 		{"one nanosecond before the window ends", claimT0.Add(claimWindow - time.Nanosecond), false, claimT0},
 		{"window boundary", claimT0.Add(claimWindow), true, claimT0.Add(claimWindow)},
 	} {
-		got, err := s.ClaimRun(ctx, keys[0], step.now, claimWindow)
+		got, _, err := s.ClaimRun(ctx, keys[0], step.now, claimWindow)
 		if err != nil || got != step.want {
 			t.Fatalf("%s: ClaimRun = (%v, %v), want (%v, nil)", step.name, got, err, step.want)
 		}
@@ -91,10 +91,10 @@ func TestStoreClaimRunWindow(t *testing.T) {
 	}
 
 	t.Run("a run recorded by a clock ahead", func(t *testing.T) {
-		if ok, err := s.ClaimRun(ctx, keys[1], claimT0.Add(72*time.Hour), claimWindow); !ok || err != nil {
+		if ok, _, err := s.ClaimRun(ctx, keys[1], claimT0.Add(72*time.Hour), claimWindow); !ok || err != nil {
 			t.Fatalf("seed claim = (%v, %v)", ok, err)
 		}
-		if ok, err := s.ClaimRun(ctx, keys[1], claimT0.Add(claimWindow), claimWindow); ok || err != nil {
+		if ok, _, err := s.ClaimRun(ctx, keys[1], claimT0.Add(claimWindow), claimWindow); ok || err != nil {
 			t.Fatalf("claim behind the record = (%v, %v), want (false, nil)", ok, err)
 		}
 		if _, last, _ := opsState(t, d, keys[1]); !last.Equal(claimT0.Add(72 * time.Hour)) {
@@ -102,7 +102,7 @@ func TestStoreClaimRunWindow(t *testing.T) {
 		}
 	})
 	t.Run("a now in the local zone", func(t *testing.T) {
-		ok, err := s.ClaimRun(ctx, keys[2], claimT0.In(time.Local), claimWindow)
+		ok, _, err := s.ClaimRun(ctx, keys[2], claimT0.In(time.Local), claimWindow)
 		if !ok || err != nil {
 			t.Fatalf("ClaimRun = (%v, %v), want (true, nil)", ok, err)
 		}
@@ -113,7 +113,7 @@ func TestStoreClaimRunWindow(t *testing.T) {
 	t.Run("a cancelled context", func(t *testing.T) {
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()
-		if ok, err := s.ClaimRun(cctx, keys[3], claimT0, claimWindow); ok || err == nil {
+		if ok, _, err := s.ClaimRun(cctx, keys[3], claimT0, claimWindow); ok || err == nil {
 			t.Fatalf("ClaimRun = (%v, %v), want (false, an error)", ok, err)
 		}
 	})
@@ -142,7 +142,7 @@ func TestStoreClaimRunExclusive(t *testing.T) {
 			bad := 0
 			for r, key := range claimKeys(t, d, "exclusive", rounds) {
 				if tc.old {
-					if ok, err := stores[0].ClaimRun(ctx, key, claimT0.Add(-25*time.Hour), claimWindow); !ok || err != nil {
+					if ok, _, err := stores[0].ClaimRun(ctx, key, claimT0.Add(-25*time.Hour), claimWindow); !ok || err != nil {
 						t.Fatalf("round %d: seed claim = (%v, %v)", r, ok, err)
 					}
 				}
@@ -156,7 +156,7 @@ func TestStoreClaimRunExclusive(t *testing.T) {
 						defer wg.Done()
 						<-start
 						now := claimT0.Add(time.Duration(i) * time.Millisecond)
-						granted[i], errs[i] = stores[i%2].ClaimRun(ctx, key, now, claimWindow)
+						granted[i], _, errs[i] = stores[i%2].ClaimRun(ctx, key, now, claimWindow)
 					}()
 				}
 				close(start)
