@@ -182,23 +182,29 @@ func parse(s rawSample, st *Stats) (Conversation, error) {
 }
 
 // sessionKeys collects the session_<n> and session_<n>_date_time values of a conversation by n.
+// Keys are visited in sorted order so one file always gives the same error, and two keys that
+// parse to the same n (session_01 and session_1) are refused rather than left to map order.
 func sessionKeys(id string, conv map[string]json.RawMessage) (turnsByN, dateByN map[int]json.RawMessage, err error) {
 	turnsByN = map[int]json.RawMessage{}
 	dateByN = map[int]json.RawMessage{}
-	for k, v := range conv {
-		if m := sessionKey.FindStringSubmatch(k); m != nil {
-			n, err := strconv.Atoi(m[1])
-			if err != nil {
-				return nil, nil, fmt.Errorf("conversation %s: key %s: %w", id, k, err)
-			}
-			turnsByN[n] = v
-		} else if m := dateKey.FindStringSubmatch(k); m != nil {
-			n, err := strconv.Atoi(m[1])
-			if err != nil {
-				return nil, nil, fmt.Errorf("conversation %s: key %s: %w", id, k, err)
-			}
-			dateByN[n] = v
+	keyOf := map[string]string{} // "<kind><n>" -> the first key that parsed to it
+	for _, k := range slices.Sorted(maps.Keys(conv)) {
+		m, dest, kind := sessionKey.FindStringSubmatch(k), turnsByN, "t"
+		if m == nil {
+			m, dest, kind = dateKey.FindStringSubmatch(k), dateByN, "d"
 		}
+		if m == nil {
+			continue
+		}
+		n, err := strconv.Atoi(m[1])
+		if err != nil {
+			return nil, nil, fmt.Errorf("conversation %s: key %s: %w", id, k, err)
+		}
+		if first, dup := keyOf[kind+strconv.Itoa(n)]; dup {
+			return nil, nil, fmt.Errorf("conversation %s: keys %s and %s are the same session number", id, first, k)
+		}
+		keyOf[kind+strconv.Itoa(n)] = k
+		dest[n] = conv[k]
 	}
 	return turnsByN, dateByN, nil
 }

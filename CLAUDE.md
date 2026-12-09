@@ -156,7 +156,8 @@ CI also runs `govulncheck`, CodeQL, gitleaks and the eval gate.
 - **Eval gate:** a change to decay, recall or the eval also runs `go run ./cmd/eval --ci`
   and reports the A/B/C table.
 - **Slow package:** `./eval` takes 5 to 6.5 minutes under `-race` on CI (288 s and 384 s on
-  the same M6 code), and `go test` kills a package at 10 minutes, as it did twice during M6.
+  the same M6 code), and `go test` kills a package at 10 minutes, as it did twice during M6
+  and once on PR #42; the CI test step therefore passes `-timeout 20m`.
   Check its wall time before adding tests, and share datasets rather than generating new
   floor-size ones.
 - **Baseline:** regenerate only on amd64, with

@@ -168,11 +168,14 @@ func TestLoadSessionsAndDates(t *testing.T) {
 
 	turn := `[{"speaker": "Ana", "dia_id": "D1:1", "text": "x"}]`
 	for _, tc := range []struct {
-		name, conversation, key string
+		name, conversation, key, other string
 	}{
-		{"session without a date", `"session_1": ` + turn, "session_1"},
-		{"unparseable date", `"session_1": ` + turn + `, "session_1_date_time": "noon, 3 March 2023"`, "session_1_date_time"},
-		{"repeated dia_id", `"session_1": ` + turn + `, "session_1_date_time": "8:00 pm on 3 March, 2023", "session_2": ` + turn + `, "session_2_date_time": "8:00 pm on 4 March, 2023"`, "session_2"},
+		{"session without a date", `"session_1": ` + turn, "session_1", ""},
+		{"unparseable date", `"session_1": ` + turn + `, "session_1_date_time": "noon, 3 March 2023"`, "session_1_date_time", ""},
+		{"repeated dia_id", `"session_1": ` + turn + `, "session_1_date_time": "8:00 pm on 3 March, 2023", "session_2": ` + turn + `, "session_2_date_time": "8:00 pm on 4 March, 2023"`, "session_2", ""},
+		{"duplicate session number", `"session_01": ` + turn + `, "session_1": ` + turn + `, "session_1_date_time": "8:00 pm on 3 March, 2023"`, "session_01", "session_1"},
+		{"duplicate date number", `"session_1": ` + turn + `, "session_01_date_time": "8:00 pm on 3 March, 2023", "session_1_date_time": "8:00 pm on 3 March, 2023"`, "session_01_date_time", "session_1_date_time"},
+		{"two bad keys name the first sorted", `"session_99999999999999999999": ` + turn + `, "session_88888888888888888888": ` + turn, "session_88888888888888888888", "session_99999999999999999999"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -186,6 +189,10 @@ func TestLoadSessionsAndDates(t *testing.T) {
 				if !strings.Contains(err.Error(), part) {
 					t.Errorf("error %q does not name %q", err, part)
 				}
+			}
+			// A duplicate names both keys; the bad-key pair names only the first sorted.
+			if tc.other != "" && strings.Contains(tc.name, "duplicate") != strings.Contains(err.Error(), tc.other) {
+				t.Errorf("error %q: mention of %q is wrong for case %q", err, tc.other, tc.name)
 			}
 		})
 	}
