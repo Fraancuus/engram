@@ -28,7 +28,7 @@ func TestFakeStoreDeleteIfStale(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// One sweep pass: the candidate read, then a delete per candidate, all with one cutoff.
-			if _, err := tc.f.PruneCandidates(ctx, t0, 10); err != nil {
+			if _, err := tc.f.PruneCandidates(ctx, t0, "", 10); err != nil {
 				t.Fatal(err)
 			}
 			for _, id := range []engram.MemoryID{"a", "b"} {

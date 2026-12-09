@@ -267,11 +267,11 @@ func TestMemStorePruneBoundary(t *testing.T) {
 	at.LastAccessed = t0
 	early.LastAccessed = t0.Add(-time.Second)
 	mustPut(t, s, at, early)
-	got, _ := s.PruneCandidates(ctx, t0, 10)
+	got, _ := s.PruneCandidates(ctx, t0, "", 10)
 	if len(got) != 1 || got[0].ID != "early" || got[0].Embedding != nil {
 		t.Fatalf("got %+v", got)
 	}
-	if lim, _ := s.PruneCandidates(ctx, t0.Add(time.Hour), 1); len(lim) != 1 || lim[0].ID != "at" {
+	if lim, _ := s.PruneCandidates(ctx, t0.Add(time.Hour), "", 1); len(lim) != 1 || lim[0].ID != "at" {
 		t.Fatalf("limit/order: %+v", lim)
 	}
 }
@@ -282,7 +282,7 @@ func TestMemStorePrunePinned(t *testing.T) {
 	p := mem("p", "a", 0.9)
 	p.Pinned = true
 	mustPut(t, s, p)
-	if got, _ := s.PruneCandidates(ctx, t0.Add(time.Hour), 10); len(got) != 0 {
+	if got, _ := s.PruneCandidates(ctx, t0.Add(time.Hour), "", 10); len(got) != 0 {
 		t.Fatalf("pinned pruned: %+v", got)
 	}
 }

@@ -513,16 +513,18 @@ RETURN count(*) AS deleted`
 }
 
 // PruneCandidates returns up to limit non-pinned memories whose last_accessed predates
-// before — the cheap pre-filter for the decay sweep, which then computes retrievability in
-// Go. Embeddings are projected away.
-func (s *Store) PruneCandidates(ctx context.Context, before time.Time, limit int) ([]engram.Memory, error) {
+// before and whose id sorts after the id `after` (empty: from the start), ordered by id — the
+// cheap pre-filter for the decay sweep, which then computes retrievability in Go and pages
+// with the last id it saw. Embeddings are projected away.
+func (s *Store) PruneCandidates(ctx context.Context, before time.Time, after engram.MemoryID, limit int) ([]engram.Memory, error) {
 	const q = `
 MATCH (m:Memory)
-WHERE m.last_accessed < $before AND coalesce(m.pinned, false) = false
+WHERE m.last_accessed < $before AND coalesce(m.pinned, false) = false AND m.id > $after
+WITH m ORDER BY m.id LIMIT $limit
 RETURN m {.id, .namespace, .type, .content, .source, .importance, .stability, .superseded, .pinned, .forgotten, .access_count, .created_at, .last_accessed} AS m
-LIMIT $limit`
+ORDER BY m.id`
 	res, err := neo4jdriver.ExecuteQuery(ctx, s.driver, q,
-		map[string]any{"before": before.UTC(), "limit": limit}, neo4jdriver.EagerResultTransformer)
+		map[string]any{"before": before.UTC(), "after": string(after), "limit": limit}, neo4jdriver.EagerResultTransformer)
 	if err != nil {
 		return nil, fmt.Errorf("prune candidates: %w", err)
 	}
