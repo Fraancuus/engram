@@ -22,4 +22,4 @@ Proposals, not yet applied.
 
 ## Left open
 
-- A persisted cursor, if a real store shows more than 12,000 survivors ahead of decayed rows (design D4).
+- A cursor persisted in Neo4j, if processes restart often enough that the in-process cursor rarely reaches past the front (design D4).

@@ -17,7 +17,7 @@ Measured on `main` (1779704), fake pruner at batch 10 (the issue's numbers, repr
 Chosen: page the candidates with a keyset cursor on `id`. `PruneCandidates(ctx, before, after, limit)`
 returns rows with `id > after`, ordered by `id`; the sweep passes the last id of each page as the
 next `after`, and the drain ends on a short page or after 24 passes, not on a pass that pruned
-nothing. The cursor starts empty in every granted attempt.
+nothing. A run that stops at the bound leaves its cursor on the `Sweeper` for the next granted run; a run that reaches a short page resets it.
 
 ## Alternatives Considered
 
@@ -60,9 +60,11 @@ clock and the parameterized-Cypher rule are untouched.
 - The cursor is an `engram.MemoryID`, the last id of the previous page; empty means the start.
   Argued: it strictly increases, so a page is never read twice in an attempt, and deleting rows
   never shifts it, so no row is skipped.
-- The cursor is not persisted. Every granted attempt starts from the front. Reach per attempt is
-  24 pages of 500 = 12,000 rows; deletes shorten the front for the next attempt. Argued: a
-  persisted cursor would be a second piece of operational state for a store this size.
+- The cursor is a field on `Sweeper`, kept across granted attempts in one process and not
+  persisted in Neo4j. A run that stops at the 24-pass bound resumes there next time, so survivors
+  at the front cannot hide the rows behind them (measured: 300 survivors, then 100 decayed, are
+  pruned by the second attempt). Argued: a restart or another process starts from the front, which
+  only costs the reach of one run.
 - `SweepOnce` reads only the first page. The eval batch is `store.Len()`, so it reads everything,
   and the eval is unchanged (measured: `--ci` output equals `main`'s apart from p50/p95).
 - `mock.MemStore` returns candidates in id order (was insertion order). `FakeStore` records the

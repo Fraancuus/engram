@@ -9,12 +9,12 @@ Sweep candidates are read with no order, 500 at a time, and the sweep keeps rows
 **Candidate paging**
 - From: `PruneCandidates(ctx, before, limit)` returns up to `limit` rows in no order; the drain stops when a pass prunes nothing.
 - To: `PruneCandidates(ctx, before, after, limit)` returns rows with `id > after`, ordered by `id`; the drain walks pages with the last id as the cursor and stops on a short page or after 24 passes.
-- Reason: survivors cannot block rows behind them; a page boundary neither skips nor repeats a row, because the cursor only increases and a delete moves no id.
+- Reason: survivors cannot block rows behind them; a page boundary neither skips nor repeats a row, because the cursor only increases and a delete moves no id; a run that stops at the bound resumes there next time.
 - Impact: the `sweep.Pruner` port changes; `neo4j.Store`, `mock.MemStore`, `mock.FakeStore` and test fakes follow. No change to any eval figure.
 
 **Out of scope**
 - Filtering survivors in Cypher or ordering by decay (decay stays pure Go).
-- A cursor kept across granted runs. A backlog deeper than 24 pages (12,000 rows at batch 500) is reached over several runs only as deletes shorten the front.
+- A cursor persisted in Neo4j. The cursor lives on the `Sweeper` and resumes across granted runs of one process.
 - Anything on the v2 list.
 
 ## Capabilities

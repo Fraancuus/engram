@@ -33,3 +33,10 @@
 
 - `TestTickDrain`'s row "a pass that prunes nothing ends it" was replaced by "survivor pages walk to the bound": `mock.FakeStore` ignores the cursor, so a pass of survivors now reads on to the 24-pass bound. The spec scenario that said so is gone.
 - The scratch worktree for `main` was created under the session scratchpad; it is removed at the end.
+
+## Review fixes (PR #53)
+
+- The cursor now persists on `Sweeper` across granted runs: a run that stops at the bound resumes there, one that reaches a short page resets it (design D4). Red for `TestTickReachesRowsBehindMoreThanTheBoundOfSurvivors` without the resume: second attempt pruned 0, 400 left; green: 100 pruned, 300 left.
+- `MemStore.PruneCandidates` clamps a negative limit (`TestMemStorePruneCursor` rows "a zero limit", "a negative limit").
+- `TestTickDrain` asserts the cursor of the last read (`countingPruner.lastAfter`).
+- `TestStorePruneCandidatesPages` is scoped to rows dated 2000-01-01, deletes each by exact id (`cleanupRow`), and no longer walks the shared database. `:Memory` 305 before and after two runs of `./neo4j/...`.

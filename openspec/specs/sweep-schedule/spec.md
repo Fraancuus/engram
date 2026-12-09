@@ -162,7 +162,7 @@ before it. A store error with `ctx` still live MUST still be logged once.
 - **THEN** exactly 8 deletes were made, the attempt runs 2 passes, records `LastPruned` 8, and logs no error-level record
 
 ### Requirement: A granted attempt walks the backlog page by page
-After a granted claim, the attempt MUST read candidates a page per pass with the same `now`, each page starting after the last id of the one before, until a page is shorter than the batch or 24 passes have run. A page that prunes nothing MUST NOT end the walk. `Stats()` MUST record the attempt once, with the sum of its passes. A failed first pass records nothing; a later failure logs one error-level record and keeps the passes before it.
+After a granted claim, the attempt MUST read candidates a page per pass with the same `now`, each page starting after the last id of the one before, until a page is shorter than the batch or 24 passes have run. A page that prunes nothing MUST NOT end the walk. An attempt that stops at the bound MUST leave its cursor for the next granted attempt; one that reaches a short page MUST reset it. `Stats()` MUST record the attempt once; a failed first pass records nothing.
 
 #### Scenario: Full pages stop at the bound
 - **WHEN** at virtual time T every page holds a full batch of 2 candidates whose R is just below the floor, and the store ignores the cursor
@@ -194,7 +194,15 @@ After a granted claim, the attempt MUST read candidates a page per pass with the
 
 #### Scenario: A backlog deeper than the bound
 - **WHEN** with a batch of 10 there are 300 candidates below the floor and two attempts are granted in turn
-- **THEN** the first runs 24 passes and prunes 240, and the second starts again from an empty cursor, runs 7 passes and prunes 60
+- **THEN** the first runs 24 passes and prunes 240, and the second resumes after the last id the first read, runs 7 passes, prunes 60 and resets the cursor
+
+#### Scenario: More than 24 pages of survivors ahead
+- **WHEN** with a batch of 10 the first 300 candidates by id have R above the floor, followed by 100 below it, and two attempts are granted in turn
+- **THEN** the first runs 24 passes and prunes 0, and the second resumes after the 240th id, prunes 100 and leaves the 300 survivors
+
+#### Scenario: A reset cursor starts at the front
+- **WHEN** an attempt has reached a short page and a further attempt is granted
+- **THEN** its first read has an empty cursor
 
 #### Scenario: A later pass fails
 - **WHEN** with a batch of 2 the first pass prunes 2 rows and the second pass fails

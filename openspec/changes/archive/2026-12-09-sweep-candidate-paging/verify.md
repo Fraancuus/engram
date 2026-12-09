@@ -37,7 +37,7 @@
 | id keyset, bound params | D1 | `neo4j/store.go` `PruneCandidates` | None. `after` and `limit` are parameters. |
 | Walk until a short page | D2 | `sweep/sweep.go` `tick` | None. |
 | Cursor only increases | D3 | `tick` sets `after = last` | None. |
-| Cursor local to `tick` | D4 | `var after engram.MemoryID` in `tick` | None. |
+| Cursor resumes across runs | D4 | `Sweeper.cursor`, `after := s.cursor` and `s.cursor = after` in `tick` | None. |
 | `SweepOnce` one page | D5 | `pass(ctx, now, "")` | None. |
 | Mock by id | D6 | `mock/memstore.go` | None. |
 
@@ -73,7 +73,7 @@
 **CRITICAL**: none. **WARNING**: none.
 
 **SUGGESTION**
-- S1. The reach per attempt is 24 pages; more than 12,000 survivors sorting first would hide decayed rows (design D4, Risks). Not measured on a real store.
+- S1. The cursor is in process memory; a restart starts from the front (design D4, Risks). Not measured on a real store.
 
 ### Not verified
 
@@ -83,3 +83,7 @@
 ### Overall decision
 
 - [x] PASS
+
+### Re-verification after the PR #53 review fixes
+
+`gofmt`, `go build`, both `go vet` forms, the race tests of `./sweep ./neo4j ./mock ./mcp ./cmd/engramd`, the integration run (`./neo4j/... ./sweep/... ./cmd/engramd/...`, no `SKIP`), and `golangci-lint run ./...` (0 issues) pass. `go run ./cmd/eval --ci` prints "eval gate passed" and equals `main`'s output apart from p50/p95. `:Memory` rows: 305 before and after two runs of `./neo4j/...`. `openspec validate --specs`: 18 passed.
