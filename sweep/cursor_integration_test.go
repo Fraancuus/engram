@@ -51,7 +51,9 @@ func TestTwoSweepersShareStoredCursorLive(t *testing.T) {
 			map[string]any{"key": job}, neo4jdriver.EagerResultTransformer)
 	})
 
-	// Anchored in 1999 so only this test's rows (and other tests' far-past rows) are candidates.
+	// Anchored in 1999, and the sweeps run 300 days later, so the cutoff (about September 1999) is
+	// older than any other row's last_accessed (the oldest in the store is 2000-01-01; other tests
+	// anchor in 2000): only this test's rows can be candidates, and only they can be deleted.
 	t0 := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
 	emb := make(engram.Vector, 384)
 	emb[0] = 1
@@ -69,7 +71,7 @@ func TestTwoSweepersShareStoredCursorLive(t *testing.T) {
 		put(engram.MemoryID(fmt.Sprintf("swc-%s-z%03d", suffix, i)), engram.Episodic)
 	}
 
-	claimNow := t0.Add(2 * 365 * 24 * time.Hour)
+	claimNow := t0.Add(300 * 24 * time.Hour)
 	run := func(now time.Time) *Sweeper {
 		sw := New(s, engram.TypeAwareDecay{}, atClock{now}, time.Hour, 30*24*time.Hour, 0.02, batch,
 			slog.New(slog.NewTextHandler(io.Discard, nil)))

@@ -666,20 +666,25 @@ func TestTickDrain(t *testing.T) {
 		wantPruned int
 		wantErrors int
 		wantAfter  engram.MemoryID // the cursor of the last read
+		wantSaved  engram.MemoryID // the cursor the attempt stored
 	}{
 		// FakeStore returns the same rows on every read, so full batches run to the bound.
-		{"full batches stop at the bound", two, 0.0199, 0, maxPassesPerRun, 2 * maxPassesPerRun, 0, "b"},
-		{"a short read ends the attempt", two[:1], 0, 0, 1, 1, 0, ""},
+		{"full batches stop at the bound", two, 0.0199, 0, maxPassesPerRun, 2 * maxPassesPerRun, 0, "b", "b"},
+		{"a short read ends the attempt", two[:1], 0, 0, 1, 1, 0, "", ""},
 		// A page of survivors prunes nothing and does not end the walk; the cursor ends it at the bound.
-		{"survivor pages walk to the bound", two, 0.02, 0, maxPassesPerRun, 0, 0, "b"},
-		{"a later pass fails", two, 0, 2, 2, 2, 1, "b"},
+		{"survivor pages walk to the bound", two, 0.02, 0, maxPassesPerRun, 0, 0, "b", "b"},
+		{"a later pass fails", two, 0, 2, 2, 2, 1, "b", "b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var logs bytes.Buffer
 			p := &countingPruner{FakeStore: &mock.FakeStore{PruneCands: tc.cands}, failFrom: tc.failFrom}
 			s := debugSweeper(p, mock.FakeDecay{R: tc.r}, &stepClock{t: statsT0}, 2, &logs)
-			s.tick(context.Background(), (&claimRec{granted: true}).claim, nil)
+			c := &claimRec{granted: true}
+			s.tick(context.Background(), c.claim, c.save)
+			if c.cursor != tc.wantSaved {
+				t.Errorf("saved cursor = %q, want %q", c.cursor, tc.wantSaved)
+			}
 			if p.reads != tc.wantReads {
 				t.Errorf("passes = %d, want %d", p.reads, tc.wantReads)
 			}
@@ -998,11 +1003,25 @@ func TestTickCancelledSaveIsQuiet(t *testing.T) {
 // A denied claim and a failed first pass leave the stored cursor alone.
 func TestTickDeniedOrFailedLeavesCursor(t *testing.T) {
 	t.Parallel()
-	p := newPagingPruner(300, func(int) bool { return false })
-	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
-	c := &claimRec{granted: false, cursor: "m0005"}
-	s.tick(context.Background(), c.claim, c.save)
-	if c.saves != 0 {
-		t.Errorf("a denied claim saved %d times, want 0", c.saves)
+	for _, tc := range []struct {
+		name     string
+		granted  bool
+		claimErr error
+		failFrom int // countingPruner: the pass whose read fails
+	}{
+		{"a denied claim", false, nil, 0},
+		{"a failed claim", false, errors.New("neo4j down"), 0},
+		{"an error on the first pass", true, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := &countingPruner{FakeStore: &mock.FakeStore{PruneCands: []engram.Memory{{ID: "a"}}}, failFrom: tc.failFrom}
+			s := debugSweeper(p, mock.FakeDecay{R: 0}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
+			c := &claimRec{granted: tc.granted, err: tc.claimErr, cursor: "m0005"}
+			s.tick(context.Background(), c.claim, c.save)
+			if c.saves != 0 || c.cursor != "m0005" {
+				t.Errorf("%s: %d saves, cursor %q; want 0 and m0005", tc.name, c.saves, c.cursor)
+			}
+		})
 	}
 }

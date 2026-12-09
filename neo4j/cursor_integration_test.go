@@ -60,6 +60,27 @@ func TestStoreRunCursorRoundTrip(t *testing.T) {
 	}
 }
 
+// Production passes a wall-clock now: sub-second precision, in the Local zone. The guard compares
+// the stored last_run_at with claimedAt, so the round trip must still match.
+func TestStoreRunCursorWallClockRoundTrip(t *testing.T) {
+	s := testStore(t)
+	d := testDriver(t)
+	ctx := context.Background()
+	key := claimKeys(t, d, "wall", 1)[0]
+
+	now := claimT0.Add(123456789 * time.Nanosecond).In(time.Local)
+	if ok, _, err := s.ClaimRun(ctx, key, now, claimWindow); !ok || err != nil {
+		t.Fatalf("claim = (%v, %v)", ok, err)
+	}
+	if err := s.SetRunCursor(ctx, key, now, "m-0042"); err != nil {
+		t.Fatalf("SetRunCursor: %v", err)
+	}
+	next := now.Add(claimWindow).In(time.Local)
+	if ok, cur, err := s.ClaimRun(ctx, key, next, claimWindow); !ok || cur != "m-0042" || err != nil {
+		t.Fatalf("next claim = (%v, %q, %v), want (true, m-0042, nil): the save did not match its claim", ok, cur, err)
+	}
+}
+
 // A holder whose run has been superseded cannot overwrite the newer run's cursor.
 func TestStoreSetRunCursorIgnoresSupersededHolder(t *testing.T) {
 	s := testStore(t)
@@ -85,6 +106,10 @@ func TestStoreSetRunCursorIgnoresSupersededHolder(t *testing.T) {
 	}
 	// A save for a job that was never claimed creates nothing.
 	missing := key + "-missing"
+	t.Cleanup(func() {
+		_, _ = neo4jdriver.ExecuteQuery(context.Background(), d, `MATCH (o:OpsState {key: $key}) DETACH DELETE o`,
+			map[string]any{"key": missing}, neo4jdriver.EagerResultTransformer)
+	})
 	if err := s.SetRunCursor(ctx, missing, claimT0, "x"); err != nil {
 		t.Fatalf("save on a missing node: %v", err)
 	}
