@@ -116,64 +116,113 @@ func (s *Store) Get(ctx context.Context, id engram.MemoryID) (engram.Memory, err
 	return m, nil
 }
 
+// maxFetch caps how many nearest rows one vector-index query may ask for. Neo4j 5.26 has no
+// filtered vector search, so Search widens the candidate set until the namespace filter yields k
+// rows; this bound keeps a store that never yields them from being scanned without limit.
+const maxFetch = 10_000
+
+// firstFetch is the first candidate count for a request of k rows: five times k, at least 50.
+func firstFetch(k int) int {
+	if k > maxFetch/5 {
+		return maxFetch
+	}
+	return max(k*5, 50)
+}
+
+// nextFetch is the candidate count after cur: four times larger, clamped to maxFetch. It
+// reports false once cur has reached the cap.
+func nextFetch(cur int) (int, bool) {
+	if cur >= maxFetch {
+		return 0, false
+	}
+	return min(cur*4, maxFetch), true
+}
+
+// shouldWiden reports whether a query that kept fewer than k rows out of total candidates
+// should be repeated with more: only when the index returned all fetch it was asked for (so
+// more rows may exist) and the cap is not reached.
+func shouldWiden(kept, k, total, fetch int) bool {
+	return kept < k && total >= fetch && fetch < maxFetch
+}
+
 // Search returns up to k memories most similar to vec, ranked by cosine similarity
 // (descending). If namespaces is non-empty, results are restricted to those universes.
-// It over-fetches from the vector index before applying the namespace filter so the
-// filter does not starve the result set.
+// The vector index cannot filter, so Search asks it for a candidate set, filters by namespace,
+// and, while the filtered set is short of k and the index returned a full candidate set, asks
+// again with four times as many candidates, up to maxFetch.
 func (s *Store) Search(ctx context.Context, namespaces []engram.Namespace, vec engram.Vector, k int) ([]engram.RecallResult, error) {
 	if k < 1 {
 		k = 1
-	}
-	fetch := k * 5
-	if fetch < 50 {
-		fetch = 50
 	}
 	ns := make([]string, len(namespaces))
 	for i, n := range namespaces {
 		ns[i] = string(n)
 	}
+	// The index yields candidates best first, so the first k that pass the filter are the
+	// answer. One row comes back: the candidate count and the kept rows as parallel lists.
 	const q = `
 CALL db.index.vector.queryNodes('memory_embedding', $fetch, $vec)
 YIELD node, score
-WHERE size($namespaces) = 0 OR node.namespace IN $namespaces
-RETURN node {.id, .namespace, .type, .content, .source, .importance, .stability, .superseded, .pinned, .forgotten, .access_count, .created_at, .last_accessed} AS m, score
-ORDER BY score DESC
-LIMIT $k`
-	params := map[string]any{
-		"fetch":      fetch,
-		"vec":        toFloat64(vec),
-		"namespaces": ns,
-		"k":          k,
-	}
-	res, err := neo4jdriver.ExecuteQuery(ctx, s.driver, q, params, neo4jdriver.EagerResultTransformer)
-	if err != nil {
-		return nil, fmt.Errorf("search: %w", err)
-	}
-	out := make([]engram.RecallResult, 0, len(res.Records))
-	for _, rec := range res.Records {
-		props, ok := rec.Get("m")
-		if !ok {
-			return nil, fmt.Errorf("search: record missing memory")
+WITH collect({node: node, score: score}) AS cand
+WITH size(cand) AS total, [c IN cand WHERE size($namespaces) = 0 OR c.node.namespace IN $namespaces][..$k] AS kept
+RETURN total,
+  [n IN [c IN kept | c.node] | n {.id, .namespace, .type, .content, .source, .importance, .stability, .superseded, .pinned, .forgotten, .access_count, .created_at, .last_accessed}] AS ms,
+  [c IN kept | c.score] AS scores`
+	fetch := firstFetch(k)
+	for {
+		params := map[string]any{
+			"fetch":      fetch,
+			"vec":        toFloat64(vec),
+			"namespaces": ns,
+			"k":          k,
 		}
-		p, ok := props.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("search: memory is %T, want map", props)
-		}
-		m, err := mapToMemory(p)
+		res, err := neo4jdriver.ExecuteQuery(ctx, s.driver, q, params, neo4jdriver.EagerResultTransformer)
 		if err != nil {
 			return nil, fmt.Errorf("search: %w", err)
 		}
-		scoreVal, ok := rec.Get("score")
-		if !ok {
-			return nil, fmt.Errorf("search: record missing score")
+		out, total, err := searchResults(res.Records)
+		if err != nil {
+			return nil, err
 		}
-		score, ok := scoreVal.(float64)
+		if !shouldWiden(len(out), k, total, fetch) {
+			return out, nil
+		}
+		fetch, _ = nextFetch(fetch)
+	}
+}
+
+// searchResults maps the single row of the Search query to results and the candidate count.
+func searchResults(records []*neo4jdriver.Record) ([]engram.RecallResult, int, error) {
+	if len(records) != 1 {
+		return nil, 0, fmt.Errorf("search: got %d rows, want 1", len(records))
+	}
+	rec := records[0]
+	total, ok := rec.Values[0].(int64)
+	if !ok {
+		return nil, 0, fmt.Errorf("search: candidate count is %T, want int64", rec.Values[0])
+	}
+	ms, ok1 := rec.Values[1].([]any)
+	scores, ok2 := rec.Values[2].([]any)
+	if !ok1 || !ok2 || len(ms) != len(scores) {
+		return nil, 0, fmt.Errorf("search: malformed result lists")
+	}
+	out := make([]engram.RecallResult, 0, len(ms))
+	for i, raw := range ms {
+		p, ok := raw.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("search: score is %T, want float64", scoreVal)
+			return nil, 0, fmt.Errorf("search: memory is %T, want map", raw)
+		}
+		m, err := mapToMemory(p)
+		if err != nil {
+			return nil, 0, fmt.Errorf("search: %w", err)
+		}
+		score, ok := scores[i].(float64)
+		if !ok {
+			return nil, 0, fmt.Errorf("search: score is %T, want float64", scores[i])
 		}
 		out = append(out, engram.RecallResult{Memory: m, Score: score})
 	}
-	return out, nil
+	return out, int(total), nil
 }
 
 // Reinforce records an access: it increments access_count and sets last_accessed to now.
