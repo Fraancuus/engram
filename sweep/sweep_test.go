@@ -621,12 +621,14 @@ func TestRunAsksClaimEveryAttempt(t *testing.T) {
 // countingPruner counts candidate reads and, from read failFrom on when it is set, fails them.
 type countingPruner struct {
 	*mock.FakeStore
-	reads    int
-	failFrom int
+	reads     int
+	failFrom  int
+	lastAfter engram.MemoryID // the cursor of the latest read, failed or not
 }
 
 func (c *countingPruner) PruneCandidates(ctx context.Context, before time.Time, after engram.MemoryID, limit int) ([]engram.Memory, error) {
 	c.reads++
+	c.lastAfter = after
 	if c.failFrom > 0 && c.reads >= c.failFrom {
 		return nil, errors.New("pass boom")
 	}
@@ -644,13 +646,14 @@ func TestTickDrain(t *testing.T) {
 		wantReads  int
 		wantPruned int
 		wantErrors int
+		wantAfter  engram.MemoryID // the cursor of the last read
 	}{
 		// FakeStore returns the same rows on every read, so full batches run to the bound.
-		{"full batches stop at the bound", two, 0.0199, 0, maxPassesPerRun, 2 * maxPassesPerRun, 0},
-		{"a short read ends the attempt", two[:1], 0, 0, 1, 1, 0},
+		{"full batches stop at the bound", two, 0.0199, 0, maxPassesPerRun, 2 * maxPassesPerRun, 0, "b"},
+		{"a short read ends the attempt", two[:1], 0, 0, 1, 1, 0, ""},
 		// A page of survivors prunes nothing and does not end the walk; the cursor ends it at the bound.
-		{"survivor pages walk to the bound", two, 0.02, 0, maxPassesPerRun, 0, 0},
-		{"a later pass fails", two, 0, 2, 2, 2, 1},
+		{"survivor pages walk to the bound", two, 0.02, 0, maxPassesPerRun, 0, 0, "b"},
+		{"a later pass fails", two, 0, 2, 2, 2, 1, "b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -660,6 +663,9 @@ func TestTickDrain(t *testing.T) {
 			s.tick(context.Background(), (&claimRec{granted: true}).claim)
 			if p.reads != tc.wantReads {
 				t.Errorf("passes = %d, want %d", p.reads, tc.wantReads)
+			}
+			if p.lastAfter != tc.wantAfter {
+				t.Errorf("last read cursor = %q, want %q (the last id of the page before)", p.lastAfter, tc.wantAfter)
 			}
 			want := engram.SweepStats{LastRunAt: statsT0, LastPruned: tc.wantPruned, TotalPruned: tc.wantPruned}
 			if got := s.Stats(); got != want {
@@ -875,9 +881,9 @@ func TestTickPagesPastSurvivors(t *testing.T) {
 	}
 }
 
-// A backlog deeper than the bound is finished by the next granted attempt, whose cursor starts
-// again from the front.
-func TestTickCursorResetsEachAttempt(t *testing.T) {
+// A backlog deeper than the bound is finished by the next granted attempt, which resumes where the
+// last one stopped; an attempt that reaches the end resets the cursor, so the next starts at the front.
+func TestTickCursorResumesAfterBound(t *testing.T) {
 	t.Parallel()
 	p := newPagingPruner(300, func(int) bool { return false })
 	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
@@ -890,5 +896,26 @@ func TestTickCursorResetsEachAttempt(t *testing.T) {
 	s.tick(context.Background(), claim)
 	if s.Stats().LastPruned != 60 || p.left() != 0 || p.reads != 7 {
 		t.Errorf("second attempt pruned %d in %d reads, left %d; want 60, 7, 0", s.Stats().LastPruned, p.reads, p.left())
+	}
+	if s.cursor != "" {
+		t.Errorf("cursor = %q after reaching the end, want it reset", s.cursor)
+	}
+}
+
+// More than 24 pages of survivors ahead of the decayed rows: the first attempt cannot reach them,
+// a later one does. Before the cursor persisted, no attempt ever did.
+func TestTickReachesRowsBehindMoreThanTheBoundOfSurvivors(t *testing.T) {
+	t.Parallel()
+	const survivors = 10 * (maxPassesPerRun + 6) // 30 pages
+	p := newPagingPruner(survivors+100, func(i int) bool { return i < survivors })
+	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
+	claim := (&claimRec{granted: true}).claim
+	s.tick(context.Background(), claim)
+	if s.Stats().LastPruned != 0 || p.reads != maxPassesPerRun {
+		t.Fatalf("first attempt pruned %d in %d reads; want 0 in %d", s.Stats().LastPruned, p.reads, maxPassesPerRun)
+	}
+	s.tick(context.Background(), claim)
+	if s.Stats().LastPruned != 100 || p.left() != survivors {
+		t.Errorf("second attempt pruned %d, left %d; want 100 and %d", s.Stats().LastPruned, p.left(), survivors)
 	}
 }

@@ -46,6 +46,10 @@ type Sweeper struct {
 	batch     int
 	log       *slog.Logger
 
+	// cursor is where the next granted attempt resumes. Only tick reads or writes it, and tick
+	// runs only on the goroutine that called Run (attempts are sequential), so it needs no lock.
+	cursor engram.MemoryID
+
 	mu    sync.Mutex
 	stats engram.SweepStats
 }
@@ -149,9 +153,10 @@ func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim
 // tick is one attempt. It reads now once, so the claim and every pass use the same time. A
 // granted attempt walks the candidates a page per pass, each page starting after the last id of
 // the one before, until a page comes back short (the end of the backlog) or maxPassesPerRun
-// passes have run. A page of survivors prunes nothing but does not end the walk. The cursor
-// starts empty in every attempt, so a backlog deeper than maxPassesPerRun pages is reached from
-// the front on the next attempt, and an id is never read twice in one attempt.
+// passes have run. A page of survivors prunes nothing but does not end the walk. An attempt that
+// stops at the bound leaves the cursor where it stopped, so the next granted attempt resumes
+// there; one that reaches a short page resets it, so the next starts from the front. An id is
+// never read twice in one attempt.
 func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -172,7 +177,7 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 		}
 	}
 	total := 0
-	var after engram.MemoryID
+	after := s.cursor
 	for i := range maxPassesPerRun {
 		if ctx.Err() != nil {
 			break // shutting down: keep what the earlier passes pruned
@@ -190,10 +195,12 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 			break // keep what the earlier passes pruned
 		}
 		if read < s.batch {
+			after = "" // the end of the backlog: the next attempt starts from the front
 			break
 		}
 		after = last
 	}
+	s.cursor = after
 	s.record(now, total)
 	if total > 0 {
 		s.log.Info("sweep pruned decayed memories", "count", total)

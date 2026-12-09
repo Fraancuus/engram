@@ -129,17 +129,20 @@ func TestStorePruneCandidatesPages(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	ns := engram.Namespace(string(uniqueID("itest-prunepage")))
-	old := time.Now().UTC().Add(-48 * time.Hour)
+	// Far in the past, so the walk below meets these rows and almost none of the shared
+	// database's. Each is deleted by exact id when the test ends (removeWritten covers them too).
+	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	mine := map[engram.MemoryID]bool{}
 	for range 5 {
 		id := uniqueID("page")
 		mine[id] = true
 		putAt(t, s, id, ns, old)
+		cleanupRow(t, s, id)
 	}
 
 	// Walk every page with a small limit, as the sweep does: ids strictly increase across the
 	// whole walk (no row twice, none out of order) and every row this test wrote is reached.
-	cutoff := time.Now().UTC().Add(-24 * time.Hour)
+	cutoff := old.Add(24 * time.Hour)
 	var after, prev engram.MemoryID
 	seen := 0
 	for range 10000 { // far more pages than the dev database holds; a cursor bug fails below

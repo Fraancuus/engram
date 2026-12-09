@@ -352,7 +352,7 @@ func (s *MemStore) PruneCandidates(_ context.Context, before time.Time, after en
 		}
 	}
 	slices.SortFunc(out, func(a, b engram.Memory) int { return cmp.Compare(a.ID, b.ID) })
-	return out[:min(len(out), limit)], nil
+	return out[:min(len(out), max(limit, 0))], nil
 }
 
 // Len reports the number of stored memories.

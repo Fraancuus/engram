@@ -295,6 +295,8 @@ func TestMemStorePruneCursor(t *testing.T) {
 		{"after a present id", "b", 10, "cd"},
 		{"after an absent id", "bz", 10, "cd"},
 		{"after the last id", "d", 10, ""},
+		{"a zero limit", "", 0, ""},
+		{"a negative limit", "", -1, ""},
 	} {
 		got, _ := s.PruneCandidates(ctx, t0, tc.after, tc.limit)
 		var ids string
