@@ -71,6 +71,7 @@ type FakeStore struct {
 	Propagated    []engram.MemoryID         // every id given to PropagateReinforce, in call order
 	StaleBefore   []time.Time               // the cutoff of every DeleteIfStale call
 	PruneBefore   time.Time                 // the cutoff of the last PruneCandidates call
+	PruneAfter    engram.MemoryID           // the cursor of the last PruneCandidates call
 
 	CountsRes     engram.StoreCounts
 	CountsErr     error
@@ -167,9 +168,10 @@ func (f *FakeStore) PropagateReinforce(_ context.Context, id engram.MemoryID, th
 	return f.PropagateErr
 }
 
-// PruneCandidates records the cutoff in PruneBefore and returns the configured candidates/error.
-func (f *FakeStore) PruneCandidates(_ context.Context, before time.Time, _ int) ([]engram.Memory, error) {
-	f.PruneBefore = before
+// PruneCandidates records the cutoff in PruneBefore and the cursor in PruneAfter, and returns the
+// configured candidates/error whatever the cursor.
+func (f *FakeStore) PruneCandidates(_ context.Context, before time.Time, after engram.MemoryID, _ int) ([]engram.Memory, error) {
+	f.PruneBefore, f.PruneAfter = before, after
 	return f.PruneCands, f.PruneErr
 }
 

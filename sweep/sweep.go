@@ -14,11 +14,14 @@ import (
 )
 
 // Pruner is the narrow store capability the sweep consumes, defined here at the consumer and
-// satisfied by *neo4j.Store and the fakes in mock. DeleteIfStale deletes a candidate only while
-// it is still unpinned and last accessed before `before`, and reports whether it did. A row
-// that is already gone is (false, nil), not an error.
+// satisfied by *neo4j.Store and the fakes in mock. PruneCandidates returns up to limit
+// candidates last accessed before `before`, ordered by id ascending, starting after the id
+// `after` (empty means from the start): paging is keyed on id, so deleting rows never shifts
+// a page. DeleteIfStale deletes a candidate only while it is still unpinned and last accessed
+// before `before`, and reports whether it did. A row that is already gone is (false, nil), not
+// an error.
 type Pruner interface {
-	PruneCandidates(ctx context.Context, before time.Time, limit int) ([]engram.Memory, error)
+	PruneCandidates(ctx context.Context, before time.Time, after engram.MemoryID, limit int) ([]engram.Memory, error)
 	DeleteIfStale(ctx context.Context, id engram.MemoryID, before time.Time) (deleted bool, err error)
 }
 
@@ -42,6 +45,10 @@ type Sweeper struct {
 	hardFloor float64
 	batch     int
 	log       *slog.Logger
+
+	// cursor is where the next granted attempt resumes. Only tick reads or writes it, and tick
+	// runs only on the goroutine that called Run (attempts are sequential), so it needs no lock.
+	cursor engram.MemoryID
 
 	mu    sync.Mutex
 	stats engram.SweepStats
@@ -79,21 +86,25 @@ func New(p Pruner, d engram.DecayModel, c engram.Clock, interval, grace time.Dur
 // neither is counted or logged.
 // now is passed explicitly so the eval can virtualize time.
 func (s *Sweeper) SweepOnce(ctx context.Context, now time.Time) (pruned int, err error) {
-	pruned, _, err = s.pass(ctx, now)
+	pruned, _, _, err = s.pass(ctx, now, "")
 	return pruned, err
 }
 
-// pass is SweepOnce that also reports how many candidates it read, so an attempt can tell a full
-// batch from the end of the backlog.
-func (s *Sweeper) pass(ctx context.Context, now time.Time) (pruned, read int, err error) {
+// pass is SweepOnce for the page of candidates after the id `after`. It also reports how many
+// candidates it read, so an attempt can tell a full page from the end of the backlog, and the
+// id of the last one, the cursor for the next page.
+func (s *Sweeper) pass(ctx context.Context, now time.Time, after engram.MemoryID) (pruned, read int, last engram.MemoryID, err error) {
 	before := now.Add(-s.grace)
-	cands, err := s.pruner.PruneCandidates(ctx, before, s.batch)
+	cands, err := s.pruner.PruneCandidates(ctx, before, after, s.batch)
 	if err != nil {
-		return 0, 0, fmt.Errorf("sweep candidates: %w", err)
+		return 0, 0, after, fmt.Errorf("sweep candidates: %w", err)
+	}
+	if len(cands) > 0 {
+		last = cands[len(cands)-1].ID
 	}
 	for _, m := range cands {
 		if err := ctx.Err(); err != nil {
-			return pruned, len(cands), fmt.Errorf("sweep delete: %w", err)
+			return pruned, len(cands), last, fmt.Errorf("sweep delete: %w", err)
 		}
 		if m.Pinned {
 			continue
@@ -111,7 +122,7 @@ func (s *Sweeper) pass(ctx context.Context, now time.Time) (pruned, read int, er
 			}
 		}
 	}
-	return pruned, len(cands), nil
+	return pruned, len(cands), last, nil
 }
 
 // Run makes attempts until ctx is cancelled: one once firstDelay has elapsed, then one per
@@ -140,9 +151,12 @@ func (s *Sweeper) Run(ctx context.Context, firstDelay time.Duration, claim Claim
 }
 
 // tick is one attempt. It reads now once, so the claim and every pass use the same time. A
-// granted attempt repeats the pass while the last one read a full batch and pruned something, at
-// most maxPassesPerRun times: a short read is the end of the backlog, and a pass that pruned
-// nothing would read the same rows again.
+// granted attempt walks the candidates a page per pass, each page starting after the last id of
+// the one before, until a page comes back short (the end of the backlog) or maxPassesPerRun
+// passes have run. A page of survivors prunes nothing but does not end the walk. An attempt that
+// stops at the bound leaves the cursor where it stopped, so the next granted attempt resumes
+// there; one that reaches a short page resets it, so the next starts from the front. An id is
+// never read twice in one attempt.
 func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -163,11 +177,12 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 		}
 	}
 	total := 0
+	after := s.cursor
 	for i := range maxPassesPerRun {
 		if ctx.Err() != nil {
 			break // shutting down: keep what the earlier passes pruned
 		}
-		n, read, err := s.pass(ctx, now)
+		n, read, last, err := s.pass(ctx, now, after)
 		total += n
 		if err != nil {
 			if ctx.Err() != nil {
@@ -179,10 +194,13 @@ func (s *Sweeper) tick(ctx context.Context, claim Claim) {
 			}
 			break // keep what the earlier passes pruned
 		}
-		if read < s.batch || n == 0 {
+		if read < s.batch {
+			after = "" // the end of the backlog: the next attempt starts from the front
 			break
 		}
+		after = last
 	}
+	s.cursor = after
 	s.record(now, total)
 	if total > 0 {
 		s.log.Info("sweep pruned decayed memories", "count", total)

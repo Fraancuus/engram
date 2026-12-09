@@ -1,6 +1,7 @@
 package mock
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -339,21 +340,19 @@ func (s *MemStore) deleteLocked(id engram.MemoryID) {
 	delete(s.mentions, id)
 }
 
-// PruneCandidates returns up to limit non-pinned memories with last_accessed strictly
-// before `before`, in insertion order, without embeddings.
-func (s *MemStore) PruneCandidates(_ context.Context, before time.Time, limit int) ([]engram.Memory, error) {
+// PruneCandidates returns up to limit non-pinned memories with last_accessed strictly before
+// `before` and an id greater than `after`, ordered by id ascending, without embeddings.
+func (s *MemStore) PruneCandidates(_ context.Context, before time.Time, after engram.MemoryID, limit int) ([]engram.Memory, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []engram.Memory
-	for _, id := range s.order {
-		if len(out) >= limit {
-			break
-		}
-		if m := s.mems[id]; m.LastAccessed.Before(before) && !m.Pinned {
+	for id, m := range s.mems {
+		if id > after && m.LastAccessed.Before(before) && !m.Pinned {
 			out = append(out, project(m))
 		}
 	}
-	return out, nil
+	slices.SortFunc(out, func(a, b engram.Memory) int { return cmp.Compare(a.ID, b.ID) })
+	return out[:min(len(out), max(limit, 0))], nil
 }
 
 // Len reports the number of stored memories.

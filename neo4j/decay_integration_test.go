@@ -106,7 +106,7 @@ func TestStorePruneCandidates(t *testing.T) {
 
 	// Large limit: the shared dev DB accumulates memories across runs, so assert membership
 	// over all matches rather than relying on a bounded page to contain this run's ids.
-	cands, err := s.PruneCandidates(ctx, time.Now().UTC().Add(-24*time.Hour), 100000)
+	cands, err := s.PruneCandidates(ctx, time.Now().UTC().Add(-24*time.Hour), "", 100000)
 	if err != nil {
 		t.Fatalf("PruneCandidates: %v", err)
 	}
@@ -123,6 +123,54 @@ func TestStorePruneCandidates(t *testing.T) {
 	if got[pinnedOldID] {
 		t.Error("pinned memory should be excluded from candidates")
 	}
+}
+
+func TestStorePruneCandidatesPages(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	ns := engram.Namespace(string(uniqueID("itest-prunepage")))
+	// Far in the past, so the walk below meets these rows and almost none of the shared
+	// database's. Each is deleted by exact id when the test ends (removeWritten covers them too).
+	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	mine := map[engram.MemoryID]bool{}
+	for range 5 {
+		id := uniqueID("page")
+		mine[id] = true
+		putAt(t, s, id, ns, old)
+		cleanupRow(t, s, id)
+	}
+
+	// Walk every page with a small limit, as the sweep does: ids strictly increase across the
+	// whole walk (no row twice, none out of order) and every row this test wrote is reached.
+	cutoff := old.Add(24 * time.Hour)
+	var after, prev engram.MemoryID
+	seen := 0
+	for range 10000 { // far more pages than the dev database holds; a cursor bug fails below
+		page, err := s.PruneCandidates(ctx, cutoff, after, 2)
+		if err != nil {
+			t.Fatalf("PruneCandidates after %q: %v", after, err)
+		}
+		if len(page) > 2 {
+			t.Fatalf("page of %d rows, limit 2", len(page))
+		}
+		for _, m := range page {
+			if m.ID <= prev {
+				t.Fatalf("id %q after %q: ids must strictly increase", m.ID, prev)
+			}
+			prev = m.ID
+			if mine[m.ID] {
+				seen++
+			}
+		}
+		if len(page) < 2 {
+			if seen != len(mine) {
+				t.Fatalf("reached %d of %d rows the test wrote", seen, len(mine))
+			}
+			return
+		}
+		after = prev
+	}
+	t.Fatal("the cursor never reached a short page")
 }
 
 func TestStorePropagateReinforce(t *testing.T) {

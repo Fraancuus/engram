@@ -166,7 +166,7 @@ func (c *stepClock) set(t time.Time) { c.mu.Lock(); c.t = t; c.mu.Unlock() }
 
 type panicPruner struct{}
 
-func (panicPruner) PruneCandidates(context.Context, time.Time, int) ([]engram.Memory, error) {
+func (panicPruner) PruneCandidates(context.Context, time.Time, engram.MemoryID, int) ([]engram.Memory, error) {
 	panic("boom")
 }
 func (panicPruner) DeleteIfStale(context.Context, engram.MemoryID, time.Time) (bool, error) {
@@ -621,16 +621,18 @@ func TestRunAsksClaimEveryAttempt(t *testing.T) {
 // countingPruner counts candidate reads and, from read failFrom on when it is set, fails them.
 type countingPruner struct {
 	*mock.FakeStore
-	reads    int
-	failFrom int
+	reads     int
+	failFrom  int
+	lastAfter engram.MemoryID // the cursor of the latest read, failed or not
 }
 
-func (c *countingPruner) PruneCandidates(ctx context.Context, before time.Time, limit int) ([]engram.Memory, error) {
+func (c *countingPruner) PruneCandidates(ctx context.Context, before time.Time, after engram.MemoryID, limit int) ([]engram.Memory, error) {
 	c.reads++
+	c.lastAfter = after
 	if c.failFrom > 0 && c.reads >= c.failFrom {
 		return nil, errors.New("pass boom")
 	}
-	return c.FakeStore.PruneCandidates(ctx, before, limit)
+	return c.FakeStore.PruneCandidates(ctx, before, after, limit)
 }
 
 func TestTickDrain(t *testing.T) {
@@ -644,12 +646,14 @@ func TestTickDrain(t *testing.T) {
 		wantReads  int
 		wantPruned int
 		wantErrors int
+		wantAfter  engram.MemoryID // the cursor of the last read
 	}{
 		// FakeStore returns the same rows on every read, so full batches run to the bound.
-		{"full batches stop at the bound", two, 0.0199, 0, maxPassesPerRun, 2 * maxPassesPerRun, 0},
-		{"a short read ends the attempt", two[:1], 0, 0, 1, 1, 0},
-		{"a pass that prunes nothing ends it", two, 0.02, 0, 1, 0, 0},
-		{"a later pass fails", two, 0, 2, 2, 2, 1},
+		{"full batches stop at the bound", two, 0.0199, 0, maxPassesPerRun, 2 * maxPassesPerRun, 0, "b"},
+		{"a short read ends the attempt", two[:1], 0, 0, 1, 1, 0, ""},
+		// A page of survivors prunes nothing and does not end the walk; the cursor ends it at the bound.
+		{"survivor pages walk to the bound", two, 0.02, 0, maxPassesPerRun, 0, 0, "b"},
+		{"a later pass fails", two, 0, 2, 2, 2, 1, "b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -659,6 +663,9 @@ func TestTickDrain(t *testing.T) {
 			s.tick(context.Background(), (&claimRec{granted: true}).claim)
 			if p.reads != tc.wantReads {
 				t.Errorf("passes = %d, want %d", p.reads, tc.wantReads)
+			}
+			if p.lastAfter != tc.wantAfter {
+				t.Errorf("last read cursor = %q, want %q (the last id of the page before)", p.lastAfter, tc.wantAfter)
 			}
 			want := engram.SweepStats{LastRunAt: statsT0, LastPruned: tc.wantPruned, TotalPruned: tc.wantPruned}
 			if got := s.Stats(); got != want {
@@ -681,12 +688,12 @@ type cancelPruner struct {
 	reads    int
 }
 
-func (c *cancelPruner) PruneCandidates(ctx context.Context, before time.Time, limit int) ([]engram.Memory, error) {
+func (c *cancelPruner) PruneCandidates(ctx context.Context, before time.Time, after engram.MemoryID, limit int) ([]engram.Memory, error) {
 	c.reads++
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return c.FakeStore.PruneCandidates(ctx, before, limit)
+	return c.FakeStore.PruneCandidates(ctx, before, after, limit)
 }
 
 func (c *cancelPruner) DeleteIfStale(ctx context.Context, id engram.MemoryID, before time.Time) (bool, error) {
@@ -784,5 +791,131 @@ func TestTickClaimCancelledInFlight(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "level=ERROR"); n != 0 {
 		t.Errorf("%d error records for a cancelled claim, want 0:\n%s", n, logs.String())
+	}
+}
+
+// pagingPruner is an ordered in-memory store that honours the cursor and the limit, as the real
+// ones do. A row with Importance 1 is a survivor (retrievability above the floor); any other row
+// is decayed. It counts candidate reads.
+type pagingPruner struct {
+	mu    sync.Mutex
+	rows  []engram.Memory // sorted by ID
+	reads int
+}
+
+// newPagingPruner holds n rows named m0000, m0001, ...; survivor(i) says which are survivors.
+func newPagingPruner(n int, survivor func(i int) bool) *pagingPruner {
+	p := &pagingPruner{}
+	for i := range n {
+		m := engram.Memory{ID: engram.MemoryID(fmt.Sprintf("m%04d", i))}
+		if survivor(i) {
+			m.Importance = 1
+		}
+		p.rows = append(p.rows, m)
+	}
+	return p
+}
+
+func (p *pagingPruner) PruneCandidates(_ context.Context, _ time.Time, after engram.MemoryID, limit int) ([]engram.Memory, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reads++
+	var out []engram.Memory
+	for _, m := range p.rows {
+		if m.ID > after && len(out) < limit {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (p *pagingPruner) DeleteIfStale(_ context.Context, id engram.MemoryID, _ time.Time) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, m := range p.rows {
+		if m.ID == id {
+			p.rows = append(p.rows[:i], p.rows[i+1:]...)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (p *pagingPruner) left() int { p.mu.Lock(); defer p.mu.Unlock(); return len(p.rows) }
+
+// importanceDecay makes a row with Importance 1 a survivor and every other row decayed.
+type importanceDecay struct{ mock.FakeDecay }
+
+func (importanceDecay) Retrievability(m engram.Memory, _ time.Time) float64 { return m.Importance }
+
+func TestTickPagesPastSurvivors(t *testing.T) {
+	t.Parallel()
+	const batch = 10
+	for _, tc := range []struct {
+		name       string
+		n          int
+		survivor   func(i int) bool
+		wantReads  int
+		wantPruned int
+		wantLeft   int
+	}{
+		// The two cases measured in issue #48. Before paging: 1 read, 0 pruned, 110 left; and
+		// 24 reads, 24 pruned, 85 left.
+		{"a full page of survivors ahead of the backlog", 110, func(i int) bool { return i < 10 }, 12, 100, 10},
+		{"one survivor short of a full page ahead", 109, func(i int) bool { return i < 9 }, 11, 100, 9},
+		{"survivors spread across every page", 200, func(i int) bool { return i%2 == 0 }, 21, 100, 100},
+		{"an exact multiple of the page size ends on an empty page", 20, func(i int) bool { return i < 10 }, 3, 10, 10},
+		{"nothing past grace", 0, func(int) bool { return false }, 1, 0, 0},
+		{"only survivors", 30, func(int) bool { return true }, 4, 0, 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newPagingPruner(tc.n, tc.survivor)
+			s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, batch, &bytes.Buffer{})
+			s.tick(context.Background(), (&claimRec{granted: true}).claim)
+			if p.reads != tc.wantReads || s.Stats().LastPruned != tc.wantPruned || p.left() != tc.wantLeft {
+				t.Errorf("reads = %d, pruned = %d, left = %d; want %d, %d, %d",
+					p.reads, s.Stats().LastPruned, p.left(), tc.wantReads, tc.wantPruned, tc.wantLeft)
+			}
+		})
+	}
+}
+
+// A backlog deeper than the bound is finished by the next granted attempt, which resumes where the
+// last one stopped; an attempt that reaches the end resets the cursor, so the next starts at the front.
+func TestTickCursorResumesAfterBound(t *testing.T) {
+	t.Parallel()
+	p := newPagingPruner(300, func(int) bool { return false })
+	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
+	claim := (&claimRec{granted: true}).claim
+	s.tick(context.Background(), claim)
+	if got, want := s.Stats().LastPruned, 10*maxPassesPerRun; got != want || p.left() != 300-want {
+		t.Fatalf("first attempt pruned %d, left %d; want %d pruned", got, p.left(), want)
+	}
+	p.reads = 0
+	s.tick(context.Background(), claim)
+	if s.Stats().LastPruned != 60 || p.left() != 0 || p.reads != 7 {
+		t.Errorf("second attempt pruned %d in %d reads, left %d; want 60, 7, 0", s.Stats().LastPruned, p.reads, p.left())
+	}
+	if s.cursor != "" {
+		t.Errorf("cursor = %q after reaching the end, want it reset", s.cursor)
+	}
+}
+
+// More than 24 pages of survivors ahead of the decayed rows: the first attempt cannot reach them,
+// a later one does. Before the cursor persisted, no attempt ever did.
+func TestTickReachesRowsBehindMoreThanTheBoundOfSurvivors(t *testing.T) {
+	t.Parallel()
+	const survivors = 10 * (maxPassesPerRun + 6) // 30 pages
+	p := newPagingPruner(survivors+100, func(i int) bool { return i < survivors })
+	s := debugSweeper(p, importanceDecay{}, &stepClock{t: statsT0}, 10, &bytes.Buffer{})
+	claim := (&claimRec{granted: true}).claim
+	s.tick(context.Background(), claim)
+	if s.Stats().LastPruned != 0 || p.reads != maxPassesPerRun {
+		t.Fatalf("first attempt pruned %d in %d reads; want 0 in %d", s.Stats().LastPruned, p.reads, maxPassesPerRun)
+	}
+	s.tick(context.Background(), claim)
+	if s.Stats().LastPruned != 100 || p.left() != survivors {
+		t.Errorf("second attempt pruned %d, left %d; want 100 and %d", s.Stats().LastPruned, p.left(), survivors)
 	}
 }
