@@ -138,6 +138,9 @@ need not repeat these):
   it cannot work returns BLOCKED once, with the evidence, and the orchestrator rules. A
   reviewer does not reopen a deviation that is disclosed, evidenced and keeps the brief's
   intent.
+- A brief that carries a change to its archive names every superspec artifact: brainstorm,
+  proposal, design, specs, tasks, plan, apply, verify, finalize and retrospective.
+  `openspec archive -y` alone skips the ones it does not require (#43 needed a backfill, #58).
 
 Tooling installed by hand, outside Claude Code plugins: graphify
 (`uv tool install graphifyy`, then `graphify install --project`) and the OpenSpec CLI
@@ -179,6 +182,11 @@ CI also runs `govulncheck`, CodeQL, gitleaks and the eval gate.
 - **Local hook:** `.git/hooks/pre-commit` exits 0 when lefthook is not on PATH, so commits
   skip format, lint and gitleaks, with only the line `Can't find lefthook in PATH` to show
   for it. If you see it, run the gates by hand or follow Dev setup in `CONTRIBUTING.md`.
+- **Tests after a behaviour change:** a change that stops a write path can leave tests that
+  relied on it passing with nothing to catch, as `TestM2ScopedRecallExcludesCrossNamespaceLink`
+  did in #43. Grep the tests that use the old behaviour and make each one still able to fail.
+  A fixture that needs a state the code now forbids writes it directly (raw Cypher, or the
+  mock's internals), not through the public API.
 
 @docs/engram-go-rules.md
 
