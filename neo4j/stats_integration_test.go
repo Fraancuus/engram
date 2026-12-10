@@ -83,8 +83,11 @@ func statsFixture(t *testing.T) (s *eneo4j.Store, a, b engram.Namespace, ids [4]
 			t.Fatalf("Link: %v", err)
 		}
 	}
-	if err := s.Link(ctx, ids[2], []engram.Link{{To: ids[3], Weight: 0.5}}); err != nil {
-		t.Fatalf("Link: %v", err)
+	// An edge across namespaces, as written before Link refused them; Link cannot make it now.
+	if _, err := neo4jdriver.ExecuteQuery(ctx, d,
+		`MATCH (x:Memory {id: $from}), (y:Memory {id: $to}) MERGE (x)-[r:LINKS]->(y) SET r.weight = 0.5`,
+		map[string]any{"from": string(ids[2]), "to": string(ids[3])}, neo4jdriver.EagerResultTransformer); err != nil {
+		t.Fatalf("seed cross-namespace edge: %v", err)
 	}
 	return s, a, b, ids
 }

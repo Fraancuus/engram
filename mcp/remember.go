@@ -79,7 +79,7 @@ type RememberInput struct {
 	Importance *float64 `json:"importance,omitempty" jsonschema:"importance from 0 to 1; defaults to 0.5"`
 	Source     string   `json:"source,omitempty" jsonschema:"where this memory came from"`
 	Entities   []string `json:"entities,omitempty" jsonschema:"entity names this memory mentions"`
-	Links      []string `json:"links,omitempty" jsonschema:"ids of existing memories to link this one to"`
+	Links      []string `json:"links,omitempty" jsonschema:"ids of existing memories in the same namespace to link this one to; others are ignored"`
 	Supersedes []string `json:"supersedes,omitempty" jsonschema:"ids of existing memories this (procedural or semantic) memory replaces"`
 }
 

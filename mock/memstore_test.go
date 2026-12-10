@@ -597,9 +597,9 @@ func statsFixture(t *testing.T) *MemStore {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Link(ctx, "m3", []engram.Link{{To: "m4", Weight: 0.9}}); err != nil {
-		t.Fatal(err)
-	}
+	// An edge across namespaces, as written before Link refused them; Link cannot make it now.
+	s.setEdge("m3", "m4", 0.9)
+	s.setEdge("m4", "m3", 0.9)
 	return s
 }
 
@@ -754,5 +754,24 @@ func TestMemStoreCountsSingleFlags(t *testing.T) {
 	want := []engram.CountGroup{{Namespace: "a", Type: engram.Episodic, Total: 4, Live: 2, Superseded: 1, Forgotten: 1, Pinned: 1}}
 	if !slices.Equal(got.Groups, want) {
 		t.Fatalf("got %+v, want %+v", got.Groups, want)
+	}
+}
+
+func TestMemStoreLinkSkipsCrossNamespaceTarget(t *testing.T) {
+	t.Parallel()
+	s := NewMemStore()
+	mustPut(t, s, mem("src", "a", 0.9), mem("same", "a", 0.9), mem("other", "b", 0.9))
+	if err := s.Link(ctx, "src", []engram.Link{{To: "other", Weight: 0.9}, {To: "same", Weight: 0.8}}); err != nil {
+		t.Fatalf("Link: %v", err)
+	}
+	if n := s.EdgeCount(); n != 1 {
+		t.Fatalf("EdgeCount = %d, want 1 (same-namespace edge only)", n)
+	}
+	got, err := s.Neighbors(ctx, []engram.MemoryID{"src"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := neighborIDs(got); len(ids) != 1 || ids[0] != "same/link" {
+		t.Fatalf("unscoped neighbors = %v, want [same/link]", ids)
 	}
 }

@@ -355,3 +355,27 @@ func TestStoreLinkSourceDeletedMidStatement(t *testing.T) {
 		t.Log("the race never hit a deleted source in this run")
 	}
 }
+
+// TestStoreLinkSkipsTargetInAnotherNamespace: a target in another namespace is skipped like a
+// missing one, while a same-namespace target in the same call still gets its edge (issue #43).
+func TestStoreLinkSkipsTargetInAnotherNamespace(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	nsA := engram.Namespace(string(uniqueID("itest-link-xa")))
+	nsB := engram.Namespace(string(uniqueID("itest-link-xb")))
+	a, same, other := uniqueID("A"), uniqueID("same"), uniqueID("other")
+	putBare(t, s, a, nsA)
+	putBare(t, s, same, nsA)
+	putBare(t, s, other, nsB)
+
+	if err := s.Link(ctx, a, []engram.Link{{To: other, Weight: 0.9}, {To: same, Weight: 0.8}}); err != nil {
+		t.Fatalf("Link: %v", err)
+	}
+	const cnt = `MATCH (:Memory {id:$id})-[r:LINKS]->(:Memory {id:$to}) RETURN count(r) AS c`
+	if n := rawCount(t, cnt, map[string]any{"id": string(a), "to": string(other)}); n != 0 {
+		t.Errorf("LINKS A->other (other namespace) = %d, want 0", n)
+	}
+	if n := rawCount(t, cnt, map[string]any{"id": string(a), "to": string(same)}); n != 1 {
+		t.Errorf("LINKS A->same = %d, want 1", n)
+	}
+}

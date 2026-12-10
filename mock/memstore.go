@@ -130,21 +130,23 @@ func (s *MemStore) LinkEntities(_ context.Context, id engram.MemoryID, names []s
 	return nil
 }
 
-// Link idempotently upserts weighted edges from `from`. Unknown targets and self-links are
-// skipped, an empty list is a no-op, and an unknown source is engram.ErrNotFound. Edges are
-// stored symmetrically because every read treats them as undirected. The edge carries a
-// single weight, whereas Neo4j keeps directed LINKS edges with independent weights.
+// Link idempotently upserts weighted edges from `from`. Unknown targets, targets in another
+// namespace than `from`, and self-links are skipped, an empty list is a no-op, and an unknown
+// source is engram.ErrNotFound. Edges are stored symmetrically because every read treats them
+// as undirected. The edge carries a single weight, whereas Neo4j keeps directed LINKS edges
+// with independent weights.
 func (s *MemStore) Link(_ context.Context, from engram.MemoryID, links []engram.Link) error {
 	if len(links) == 0 {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.mems[from]; !ok {
+	src, ok := s.mems[from]
+	if !ok {
 		return fmt.Errorf("link %q: %w", from, engram.ErrNotFound)
 	}
 	for _, l := range links {
-		if _, ok := s.mems[l.To]; !ok || l.To == from {
+		if dst, ok := s.mems[l.To]; !ok || l.To == from || dst.Namespace != src.Namespace {
 			continue
 		}
 		s.setEdge(from, l.To, l.Weight)
