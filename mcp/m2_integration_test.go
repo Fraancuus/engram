@@ -6,6 +6,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	neo4jdriver "github.com/neo4j/neo4j-go-driver/v5/neo4j"
 )
 
 // provs renders each result's id:retrieved_via for failure messages.
@@ -96,9 +98,9 @@ func TestM2EntityBridgeExpansion(t *testing.T) {
 	}
 }
 
-// TestM2ScopedRecallExcludesCrossNamespaceLink is a regression test: an agent can plant
-// an explicit link to a memory in another namespace, but a namespace-scoped recall must
-// not surface it through the link arm.
+// TestM2ScopedRecallExcludesCrossNamespaceLink is a regression test: a namespace-scoped recall
+// must not surface a memory in another namespace through the link arm. Link no longer creates
+// such an edge, so the test seeds one, as written before Link refused cross-namespace targets.
 func TestM2ScopedRecallExcludesCrossNamespaceLink(t *testing.T) {
 	h := liveHandlers(t)
 	h.seedN = 1
@@ -107,11 +109,22 @@ func TestM2ScopedRecallExcludesCrossNamespaceLink(t *testing.T) {
 	foreign := mustRemember(t, h, RememberInput{
 		Content: "Universe A note about the quarterly revenue plan.", Type: "semantic", Namespace: nsA,
 	})
-	// A memory in nsB that explicitly links across into nsA.
-	mustRemember(t, h, RememberInput{
+	memo := mustRemember(t, h, RememberInput{
 		Content: "Universe B memo that references the other universe.", Type: "episodic", Namespace: nsB,
-		Links: []string{foreign.MemoryID},
 	})
+	// The nsB -> nsA edge, written directly. The rows' namespaces are removed by liveHandlers'
+	// cleanup, and DETACH DELETE takes the edge with them.
+	d, err := neo4jdriver.NewDriverWithContext(
+		envOr("NEO4J_TEST_URI", "neo4j://localhost:7687"), neo4jdriver.NoAuth())
+	if err != nil {
+		t.Fatalf("neo4j driver: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close(context.Background()) })
+	if _, err := neo4jdriver.ExecuteQuery(context.Background(), d,
+		`MATCH (x:Memory {id: $from}), (y:Memory {id: $to}) MERGE (x)-[r:LINKS]->(y) SET r.weight = 0.9`,
+		map[string]any{"from": memo.MemoryID, "to": foreign.MemoryID}, neo4jdriver.EagerResultTransformer); err != nil {
+		t.Fatalf("seed cross-namespace edge: %v", err)
+	}
 
 	scoped, err := h.doRecall(context.Background(),
 		RecallInput{Query: "Universe B memo referencing the other universe.", Namespaces: []string{nsB}})

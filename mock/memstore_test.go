@@ -767,7 +767,10 @@ func TestMemStoreLinkSkipsCrossNamespaceTarget(t *testing.T) {
 	if n := s.EdgeCount(); n != 1 {
 		t.Fatalf("EdgeCount = %d, want 1 (same-namespace edge only)", n)
 	}
-	got, _ := s.Neighbors(ctx, []engram.MemoryID{"src"}, nil)
+	got, err := s.Neighbors(ctx, []engram.MemoryID{"src"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if ids := neighborIDs(got); len(ids) != 1 || ids[0] != "same/link" {
 		t.Fatalf("unscoped neighbors = %v, want [same/link]", ids)
 	}
