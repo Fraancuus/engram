@@ -299,8 +299,8 @@ RETURN count(m) AS c`
 }
 
 // Link creates weighted [:LINKS] edges from `from` to each target, idempotently (MERGE).
-// A target that does not exist, including one deleted while the statement runs, is silently
-// skipped, and self-links are refused; an empty list is a no-op. A deleted source returns
+// A target that does not exist, including one deleted while the statement runs, or that lives
+// in another namespace than `from`, is silently skipped, and self-links are refused; an empty list is a no-op. A deleted source returns
 // engram.ErrNotFound. The statement runs at most len(links)+2 times: it reruns only on EntityNotFound.
 func (s *Store) Link(ctx context.Context, from engram.MemoryID, links []engram.Link) error {
 	if len(links) == 0 {
@@ -314,7 +314,7 @@ CALL {
   WITH a
   UNWIND $links AS lk
   MATCH (b:Memory {id: lk.to})
-  WHERE b.id <> a.id
+  WHERE b.id <> a.id AND b.namespace = a.namespace
   MERGE (a)-[r:LINKS]->(b)
   SET r.weight = lk.weight
 }
@@ -364,8 +364,8 @@ const neighborCapPerSeed = 20
 
 // Neighbors returns memories reachable from the seeds by a 1-hop [:LINKS] edge or via a
 // shared [:MENTIONS] entity (an entity bridge). Both kinds are restricted to `scope` when
-// it is non-empty — explicit links can cross namespaces, so a scoped recall must filter
-// them just like bridges; the seeds themselves are excluded, and each kind is capped per
+// it is non-empty — entity bridges cross namespaces, and so may LINKS edges written before
+// Link refused cross-namespace targets, so a scoped recall filters both; the seeds themselves are excluded, and each kind is capped per
 // seed.
 func (s *Store) Neighbors(ctx context.Context, seedIDs []engram.MemoryID, scope []engram.Namespace) ([]engram.Neighbor, error) {
 	if len(seedIDs) == 0 {
