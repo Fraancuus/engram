@@ -3,7 +3,7 @@ module github.com/Fraancuus/engram
 go 1.26
 
 require (
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/neo4j/neo4j-go-driver/v5 v5.28.5
 )
 
